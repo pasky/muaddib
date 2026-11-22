@@ -9,6 +9,12 @@
  * is flagged `interim`, so a parent that speaks can tell a "still on it" from the answer. And the parent is
  * told when a request is finished, which a chat transport never needs to know.
  *
+ * A `passive` message is something said in the room that is not addressed to us — in
+ * pi-super, what its own fast voice model already told the user. It goes into the arc's
+ * history and into a session that is running, never starts one. Messages on one arc are
+ * routed in the order they arrive, so a passive sent right after a request lands after it
+ * (in history, and as a steer into the run it started) rather than racing ahead of it.
+ *
  * stdout stays the log; the channel is the room. Arcs are `ipc:<server>#<channel>`, both
  * chosen by the parent.
  */
@@ -32,6 +38,8 @@ export interface IpcInboundMessage {
   channel: string;
   nick: string;
   content: string;
+  /** Said in the room, not to us: kept as context, steered into a running session, never answered on its own. */
+  passive?: boolean;
 }
 
 /**
@@ -110,12 +118,17 @@ export function parseIpcInbound(raw: unknown): IpcInboundMessage {
   for (const key of ["id", "server", "channel", "nick", "content"] as const) {
     requireNonEmptyString(message[key], `IPC: message.${key} must be a non-empty string`);
   }
+  if (message.passive !== undefined && typeof message.passive !== "boolean") {
+    throw new Error("IPC: message.passive must be a boolean");
+  }
   return message as IpcInboundMessage;
 }
 
 export class IpcRoomMonitor {
   private readonly logger: Logger;
   private readonly mynick: string;
+  /** per arc: settles once the last message handed in has been routed (see processMessage) */
+  private readonly routing = new Map<string, Promise<void>>();
 
   static fromRuntime(
     runtime: MuaddibRuntime,
@@ -230,19 +243,33 @@ export class IpcRoomMonitor {
       nick: inbound.nick,
       mynick: this.mynick,
       content: inbound.content,
-      // a private conversation with the parent's user: everything is addressed to us
-      isDirect: true,
+      // a private conversation with the parent's user: everything is addressed to us,
+      // except what the parent says is not
+      isDirect: !inbound.passive,
       isPrivate: true,
     };
 
+    // Handling is concurrent (a request can run for minutes), but routing is not: the next
+    // message on this arc waits until this one is persisted and its session registered.
+    // Without that, a passive sent right behind a request could be persisted first, or miss
+    // the session the request is about to start.
+    const previous = this.routing.get(arc) ?? Promise.resolve();
+    let routed: () => void = () => {};
+    const mine = new Promise<void>((resolve) => (routed = resolve));
+    this.routing.set(arc, mine);
+
     const handle = async (): Promise<void> => {
       try {
+        await previous;
         await this.options.commandHandler.handleIncomingMessage(message, {
           sendResponse: async (text, options) => {
             this.respond(serverTag, inbound.channel, text, inbound.id, options?.interim);
           },
+          onRouted: routed,
         });
       } finally {
+        routed();
+        if (this.routing.get(arc) === mine) this.routing.delete(arc);
         // also after a failure: the parent's "working on it" must not outlive the work
         this.post({ type: "done", id: inbound.id });
       }

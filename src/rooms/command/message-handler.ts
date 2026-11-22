@@ -48,6 +48,12 @@ function sessionKey(message: RoomMessage): string {
   if (message.threadId) {
     return `${arc}\0*\0${message.threadId}`;
   }
+  // A private conversation has one session, whoever speaks in it: in a DM that changes
+  // nothing, but the ipc room has a second speaker (pi-super's voice) whose passive lines
+  // must join the user's session, not miss it.
+  if (message.isPrivate) {
+    return `${arc}\0*\0`;
+  }
   return `${arc}\0${message.nick.toLowerCase()}\0`;
 }
 
@@ -153,7 +159,31 @@ export class RoomMessageHandler {
       onSteered?: () => void;
       /** User-facing generation and delivery finished; housekeeping may still be running. */
       onResponseComplete?: () => Promise<void>;
+      /**
+       * The message has found its place: persisted, and steered into or registered as the
+       * arc's active session (or handled one-shot). A message handed in after this point is
+       * ordered after this one — in history and as a steer into its session.
+       */
+      onRouted?: () => void;
     },
+  ): Promise<void> {
+    let routed = false;
+    const markRouted = (): void => {
+      if (routed) return;
+      routed = true;
+      options?.onRouted?.();
+    };
+    try {
+      await this.routeIncomingMessage(message, options, markRouted);
+    } finally {
+      markRouted();
+    }
+  }
+
+  private async routeIncomingMessage(
+    message: RoomMessage,
+    options: { sendResponse?: SendResponse; onSteered?: () => void; onResponseComplete?: () => Promise<void> } | undefined,
+    markRouted: () => void,
   ): Promise<void> {
     message = this.sanitizeSensitiveCommandMessage(message);
     const sendResponse: SendResponse = options?.sendResponse ?? (async () => {});
@@ -197,6 +227,7 @@ export class RoomMessageHandler {
         this.history.addMessage(message).catch((err) => {
           this.logger.error("Failed to persist steered message to history", String(err));
         });
+        markRouted();
         return;
       }
 
@@ -217,6 +248,7 @@ export class RoomMessageHandler {
     // when the bot decides not to respond (the common case for ambient chatter).
     if (!message.isDirect) {
       await this.history.addMessage(message);
+      markRouted();
       this.logger.debug(
         "Handling passive message",
         `arc=${message.arc}`,
@@ -243,6 +275,7 @@ export class RoomMessageHandler {
       const networkAccessApprover = this.createNetworkAccessApprover(message, sendResponse);
 
       if (breakingActiveSession || this.resolver.shouldBypassSteering(message)) {
+        markRouted();
         await this.executor.execute(message, triggerTs, sendResponse, {
           networkAccessApprover,
           onResponseComplete: options?.onResponseComplete,
@@ -250,7 +283,7 @@ export class RoomMessageHandler {
         return;
       }
 
-      await this.handleCommandMessage(message, triggerTs, sendResponse, networkAccessApprover, options?.onSteered, options?.onResponseComplete);
+      await this.handleCommandMessage(message, triggerTs, sendResponse, networkAccessApprover, options?.onSteered, options?.onResponseComplete, markRouted);
     } catch (error) {
       const errorMsg = error instanceof Error ? error.message : String(error);
       this.logger.error("Agent execution failed", `nick=${message.nick}`, `error=${errorMsg}`);
@@ -270,6 +303,7 @@ export class RoomMessageHandler {
     networkAccessApprover: NetworkAccessApprover,
     onSteered?: () => void,
     onResponseComplete?: () => Promise<void>,
+    onRegistered?: () => void,
   ): Promise<void> {
     const key = sessionKey(message);
 
@@ -285,6 +319,7 @@ export class RoomMessageHandler {
     // before the agent is created are captured and flushed once it's ready.
     const pending: RoomMessage[] = [];
     this.activeSteers.set(key, { steer: (msg) => { pending.push(msg); }, modeKey: sessionModeKey, onSteered });
+    onRegistered?.();
 
     // Boxed so TS control-flow narrowing doesn't collapse to `never` in finally.
     const unsubRef: { fn: (() => void) | null } = { fn: null };

@@ -3143,6 +3143,45 @@ describe("RoomMessageHandler", () => {
     await history.close();
   });
 
+  it("onRouted: a passive handed in once the command is routed joins its session, after it in history", async () => {
+    const history = createTempHistoryStore(40);
+    await history.initialize();
+    const release = createDeferred<void>();
+    const steerCalls: any[] = [];
+    const { agent: mockAgent } = makeMockAgent(steerCalls);
+    const handler = createHandler({
+      roomConfig: roomConfig as any,
+      history,
+      classifyMode: async () => "EASY_SERIOUS",
+      runnerFactory: (input) => ({
+        prompt: async () => {
+          input.onAgentCreated?.(mockAgent as any);
+          await release.promise;
+          const result = makeRunnerResult("done");
+          await input.onResponse(result.text, { interim: false });
+          return result;
+        },
+      }),
+    });
+
+    const routed = createDeferred<void>();
+    const t1 = handler.handleIncomingMessage(makeMessage("!s who is the president", { isDirect: true, isPrivate: true }), {
+      sendResponse: async () => {},
+      onRouted: () => routed.resolve(),
+    });
+    // no waiting for the run to start: routed is the only guarantee the caller gets
+    await routed.promise;
+    const t2 = handler.handleIncomingMessage(makeMessage("It is Petr Pavel.", { nick: "voice", isPrivate: true }));
+    await t2;
+    release.resolve();
+    await t1;
+
+    expect(steerCalls.map((c: any) => (typeof c.content === "string" ? c.content : c.content[0].text)).join("\n")).toContain("<voice> It is Petr Pavel.");
+    const lines = (await history.getFullHistory("libera##test")).map((r) => r.message);
+    expect(lines.findIndex((l) => l.includes("Petr Pavel"))).toBeGreaterThan(lines.findIndex((l) => l.includes("president")));
+    await history.close();
+  });
+
   it("shares session across users in the same thread via steering", async () => {
     const history = createTempHistoryStore(40);
     await history.initialize();

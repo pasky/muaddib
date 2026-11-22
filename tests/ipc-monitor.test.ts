@@ -67,6 +67,7 @@ describe("IpcRoomMonitor", () => {
   it("rejects malformed inbound messages", () => {
     expect(() => parseIpcInbound({ ...inbound, type: "hello" })).toThrow("unknown message type");
     expect(() => parseIpcInbound({ ...inbound, content: "" })).toThrow("message.content");
+    expect(() => parseIpcInbound({ ...inbound, passive: "yes" })).toThrow("message.passive");
   });
 
   it("delivers responses whole and reports when the request is done", async () => {
@@ -106,6 +107,39 @@ describe("IpcRoomMonitor", () => {
       { type: "response", id: "p1", server: "pi-super", channel: "grandma", text: letter },
       { type: "done", id: "p1" },
     ]);
+  });
+
+  it("routes the messages of one arc in order, while handling them concurrently", async () => {
+    const channel = new FakeChannel();
+    const events: string[] = [];
+    let finishRequest: () => void = () => {};
+    let route: () => void = () => {};
+    const monitor = new IpcRoomMonitor({
+      roomConfig: { botName: "super" },
+      channel,
+      commandHandler: {
+        handleIncomingMessage: async (message, options) => {
+          events.push(`${message.isDirect ? "direct" : "passive"}:${message.nick}`);
+          if (!message.isDirect) return;
+          route = () => options?.onRouted?.();
+          await new Promise<void>((resolve) => (finishRequest = resolve));
+        },
+      },
+    });
+
+    const request = monitor.processMessage(parseIpcInbound(inbound));
+    const said = monitor.processMessage(
+      parseIpcInbound({ ...inbound, id: "v1", nick: "voice", content: "It is Petr Pavel.", passive: true }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    // the passive waits for the request to be routed, not for it to finish
+    expect(events).toEqual(["direct:grandma"]);
+    route();
+    await said;
+    expect(events).toEqual(["direct:grandma", "passive:voice"]);
+    expect(channel.sent).toEqual([{ type: "done", id: "v1" }]);
+    finishRequest();
+    await request;
   });
 
   it("reports done even when handling fails", async () => {
