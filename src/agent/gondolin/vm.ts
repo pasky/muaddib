@@ -6,7 +6,7 @@
 
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, constants as fsConstants, closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
 
@@ -98,6 +98,25 @@ export function resolveVmMemoryMb(value: unknown): number | undefined {
     );
   }
   return value as number;
+}
+
+/**
+ * QEMU CPU model for the sandbox VM.  Gondolin defaults to plain "-cpu host"
+ * under KVM, which (with kvm_amd/kvm_intel nested=1) exposes SVM/VMX to the
+ * guest and thus the host's nested-virt attack surface (historically a rich
+ * source of KVM CVEs) to LLM-driven guest root.  The agent never needs nested
+ * virtualization, so mask it off.  Mirrors gondolin's own KVM detection; an
+ * explicit GONDOLIN_CPU env var still wins.
+ */
+export function resolveVmCpu(): string | undefined {
+  if (process.env.GONDOLIN_CPU?.trim()) return undefined;
+  if (process.platform !== "linux" || process.arch !== "x64") return undefined;
+  try {
+    accessSync("/dev/kvm", fsConstants.R_OK | fsConstants.W_OK);
+  } catch {
+    return undefined;
+  }
+  return "host,-svm,-vmx";
 }
 
 export function resolveDnsMode(dnsMode: unknown): SupportedDnsMode {
@@ -454,6 +473,7 @@ async function ensureVm(opts: VmSessionOptions): Promise<VM> {
         sandbox: {
           debug: ["protocol"],
           ...(guestDir ? { imagePath: guestDir } : {}),
+          ...(resolveVmCpu() ? { cpu: resolveVmCpu() } : {}),
           ...(resolveVmMemoryMb(config.vmMemoryMb) != null
             ? { memory: `${resolveVmMemoryMb(config.vmMemoryMb)}M` }
             : {}),
