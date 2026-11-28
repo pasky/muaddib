@@ -2,7 +2,7 @@ import type { MuaddibTool } from "./tools/baseline-tools.js";
 import type { PromptResult } from "./session-runner.js";
 import type { Logger } from "../app/logging.js";
 import type { MemoryConfig, SkillsConfig } from "../config/muaddib-config.js";
-import { loadArcMemoryFile, loadArcUserMemoryFile } from "./gondolin/index.js";
+import { formatMemoryBlock, formatUserMemoryBlock, loadArcMemoryFile, loadArcUserMemoryFile } from "./gondolin/index.js";
 import { withCostSpan } from "../cost/cost-span.js";
 import { LLM_CALL_TYPE } from "../cost/llm-call-type.js";
 import { truncateForDebug } from "./debug-utils.js";
@@ -69,7 +69,8 @@ async function generateInSessionToolSummary(
 ): Promise<string | null> {
   let summaryText: string | null;
   try {
-    summaryText = await followUp(buildToolSummaryFollowUpPrompt(summaryToolNames, { sessionQueryId }));
+    // A recap of tool calls already in context needs no deliberation.
+    summaryText = await followUp(buildToolSummaryFollowUpPrompt(summaryToolNames, { sessionQueryId }), { maxThinkingLevel: "low" });
   } catch (error) {
     logger.error("In-session tool summary failed", error);
     return null;
@@ -115,26 +116,40 @@ export function formatToolSummaryLogPreview(text: string, maxChars = 180): strin
 export function buildMemoryUpdatePrompt(
   arc: string,
   memoryConfig?: MemoryConfig,
-  options?: { toolCallsCount?: number; skillsConfig?: SkillsConfig },
+  options?: {
+    toolCallsCount?: number;
+    skillsConfig?: SkillsConfig;
+    /** The session's system prompt; memory files it already shows verbatim are not pasted again. */
+    shownSystemPrompt?: string;
+  },
   nick?: string,
 ): string {
   const charLimit = memoryConfig?.charLimit ?? 6000;
-  const content = loadArcMemoryFile(arc);
-
-  const chars = content.length;
   const capacityWarning = (used: number, limit: number) => used >= limit * 0.8 ? " - nearly full, make room before adding" : "";
+  // The system prompt shows memory as of session start. Re-paste a file only
+  // when it is absent from there, i.e. empty or edited since (e.g. by this
+  // session or a concurrent one) — the paste is an uncached prompt suffix.
+  const showMemory = (content: string, format: (content: string) => string, location: string) => {
+    if (!content.trim()) {
+      return `:\n${format("(empty - not yet created)")}`;
+    }
+    if (options?.shownSystemPrompt?.includes(format(content))) {
+      return `: unchanged since session start - see the ${location} in your system prompt.`;
+    }
+    return `:\n${format(content)}`;
+  };
 
-  const displayContent = content.trim() || "(empty - not yet created)";
+  const content = loadArcMemoryFile(arc);
+  const chars = content.length;
 
-  let prompt = `<meta>Session complete. DO NOT RESPOND ANYMORE.\n\nWrap-up task: Here is your current shared memory (${chars}/${charLimit} chars${capacityWarning(chars, charLimit)}):\n<memory file="/workspace/MEMORY.md">\n${displayContent}\n</memory>\nMEMORY.md is for behavioral directives (how to act, what to verify, communication rules) and factual corrections (things your training data gets wrong). This memory gets injected into every single session - therefore, you do not need to re-record what you said or found out (already captured in /chat_history) or what happenned (already captured in /chronicle). Prefer positive actionable rules ("verify before quoting") over prohibitions ("never fabricate"). If the current memory block doesn't conform to these instructions, adjust/prune it as needed.`;
+  let prompt = `<meta>Session complete. DO NOT RESPOND ANYMORE.\n\nWrap-up task: Here is your current shared memory (${chars}/${charLimit} chars${capacityWarning(chars, charLimit)})${showMemory(content, formatMemoryBlock, "<memory> block")}\nMEMORY.md is for behavioral directives (how to act, what to verify, communication rules) and factual corrections (things your training data gets wrong). This memory gets injected into every single session - therefore, you do not need to re-record what you said or found out (already captured in /chat_history) or what happenned (already captured in /chronicle). Prefer positive actionable rules ("verify before quoting") over prohibitions ("never fabricate"). If the current memory block doesn't conform to these instructions, adjust/prune it as needed.`;
 
   // Per-user memory section
   if (nick) {
     const userContent = loadArcUserMemoryFile(arc, nick);
     const userChars = userContent.length;
     const userCharLimit = Math.round(charLimit / 2);
-    const userDisplayContent = userContent.trim() || "(empty - not yet created)";
-    prompt += `\n\nPer-user memory for ${nick} (${userChars}/${userCharLimit} chars${capacityWarning(userChars, userCharLimit)}):\n<user-memory nick="${nick}" file="/workspace/users/${nick}.md">\n${userDisplayContent}\n</user-memory>\nUse /workspace/users/${nick}.md for how to interact with this user (communication preferences, corrections they have made, interaction style, critical personal context to keep in mind for most interactions). Not for logging what was discussed — that is in chat history or chronicle.`;
+    prompt += `\n\nPer-user memory for ${nick} (${userChars}/${userCharLimit} chars${capacityWarning(userChars, userCharLimit)})${showMemory(userContent, (c) => formatUserMemoryBlock(nick, c), "<user-memory> block")}\nUse /workspace/users/${nick}.md for how to interact with this user (communication preferences, corrections they have made, interaction style, critical personal context to keep in mind for most interactions). Not for logging what was discussed — that is in chat history or chronicle.`;
   }
 
   prompt += `\n\nIf this session revealed a behavioral correction or a factual error worth persisting, update the appropriate memory file using the edit or write tool. One rule per bullet. Terse is fine, but each bullet must read as a self-contained statement (what to do, when, and why if non-obvious) to a model that has never seen this session - no private shorthand. To make room, move the least valuable entries to /workspace/MEMORY_OVERFLOW.md (not injected, but greppable; prefix per-user entries with the nick) or condense; when condensing, think hard and doublecheck that every rewritten entry still decodes unambiguously from a blank context. If nothing worth saving (almost always!), do nothing.`;

@@ -386,8 +386,8 @@ describe("oracle executor with invocation context", () => {
     });
 
     expect(output).toBe("oracle answer\n\nUsed web_search for current references.");
-    expect(followUp).toHaveBeenCalledWith(expect.stringContaining("web_search"));
-    expect(followUp).toHaveBeenCalledWith(expect.stringContaining("Use session_query id `session-parent/oracle-"));
+    expect(followUp).toHaveBeenCalledWith(expect.stringContaining("web_search"), { maxThinkingLevel: "low" });
+    expect(followUp).toHaveBeenCalledWith(expect.stringContaining("Use session_query id `session-parent/oracle-"), { maxThinkingLevel: "low" });
   });
 
   it("passes conversation context and configured thinkingLevel to SessionRunner.prompt", async () => {
@@ -1772,6 +1772,31 @@ describe("buildMemoryUpdatePrompt", () => {
     const prompt = buildMemoryUpdatePrompt(arc, { charLimit: 400 }, undefined, "carol");
     expect(prompt).toContain("Per-user memory for carol (170/200 chars");
     expect(prompt).toContain("carol (170/200 chars - nearly full, make room before adding)");
+  });
+
+  it("points to the system prompt instead of re-pasting memory it shows verbatim", () => {
+    const arc = "memory-shown-arc";
+    const workspacePath = getArcWorkspacePath(arc);
+    mkdirSync(join(workspacePath, "users"), { recursive: true });
+    writeFileSync(join(workspacePath, "MEMORY.md"), "Favorite color: blue");
+    writeFileSync(join(workspacePath, "users", "dave.md"), "Prefers terse answers.");
+    const shownSystemPrompt = [
+      "persona",
+      '<memory file="/workspace/MEMORY.md">\nFavorite color: blue\n</memory>',
+      '<user-memory nick="dave" file="/workspace/users/dave.md">\nPrefers terse answers.\n</user-memory>',
+    ].join("\n");
+
+    const prompt = buildMemoryUpdatePrompt(arc, undefined, { shownSystemPrompt }, "dave");
+    expect(prompt).toContain("(20/6000 chars): unchanged since session start - see the <memory> block in your system prompt.");
+    expect(prompt).toContain("(22/3000 chars): unchanged since session start - see the <user-memory> block in your system prompt.");
+    expect(prompt).not.toContain("Favorite color: blue");
+    expect(prompt).not.toContain("Prefers terse answers.");
+
+    // Edited since session start (by this session or a concurrent one): paste the current version.
+    writeFileSync(join(workspacePath, "MEMORY.md"), "Favorite color: green");
+    const edited = buildMemoryUpdatePrompt(arc, undefined, { shownSystemPrompt }, "dave");
+    expect(edited).toContain("Favorite color: green");
+    expect(edited).not.toContain("Prefers terse answers.");
   });
 
   it("omits per-user memory when nick is not provided", () => {

@@ -19,12 +19,16 @@ import type { ToolSet } from "./tools/types.js";
 import type { SessionLimitsConfig } from "../config/muaddib-config.js";
 import { currentCostSpan, recordUsage } from "../cost/cost-span.js";
 import { LLM_CALL_TYPE, isLlmCallType } from "../cost/llm-call-type.js";
+import { capThinkingLevel } from "./thinking-levels.js";
 
 const DEFAULT_EMPTY_COMPLETION_RETRY_PROMPT =
   "<meta>No valid text or tool use found in response. Please try again.</meta>";
 
 const ARTIFACT_TOOLS = new Set(["share_artifact", "generate_image"]);
 const ARTIFACT_URL_PATTERN = /(?:Artifact shared|Generated image):\s+(https?:\/\/\S+)/g;
+
+/** Not "off": disabling thinking drops the per-message effort markers that keep the cache. */
+type FollowUpThinkingCap = Exclude<ThinkingLevel, "off">;
 
 export interface SessionRunnerOptions {
   model: string;
@@ -111,8 +115,10 @@ export interface PromptResult {
    * `withCostSpan(LLM_CALL_TYPE.X)`), and the budget is extended by 10% of the
    * main run so the follow-up is not starved by an exhausted session limit.
    * Resolves to the follow-up's reply text, or null if it produced none.
+   * `maxThinkingLevel` lowers the session's thinking level for this and any
+   * later follow-up, unless that would invalidate the provider prompt cache.
    */
-  followUp?: (prompt: string) => Promise<string | null>;
+  followUp?: (prompt: string, options?: { maxThinkingLevel?: FollowUpThinkingCap }) => Promise<string | null>;
 }
 
 /**
@@ -499,8 +505,14 @@ export class SessionRunner {
         session,
         sessionFile: sessionCtx.sessionFile,
         sessionId: sessionCtx.sessionId,
-        followUp: async (followUpPrompt: string) => {
+        followUp: async (followUpPrompt: string, followUpOptions?: { maxThinkingLevel?: FollowUpThinkingCap }) => {
           responseMuted = true;
+          if (followUpOptions?.maxThinkingLevel && thinkingChangeKeepsCache(session.messages)) {
+            const capped = capThinkingLevel(session.thinkingLevel, followUpOptions.maxThinkingLevel);
+            if (capped !== session.thinkingLevel) {
+              session.setThinkingLevel(capped);
+            }
+          }
           const mainUsage = usageSummary.usage;
           sessionCtx.bumpSessionLimits(
             Math.ceil((mainUsage.input + mainUsage.cacheRead + mainUsage.cacheWrite) * 0.1),
@@ -631,6 +643,17 @@ function errorRefusalSignal(message: AgentMessage | null): string | null {
   return message && isAssistantMessage(message) && message.stopReason === "error" && message.errorMessage
     ? detectRefusalErrorSignal(message.errorMessage)
     : null;
+}
+
+/**
+ * Whether changing the thinking level mid-session keeps the provider prompt
+ * cache: only when pi-ai sends the level as a per-message effort marker, which
+ * it records on the reply as `providerThinkingLevel` (depends on model and
+ * auth, e.g. not with ChatGPT sign-in). A changed top-level setting misses the
+ * cache - on Anthropic per its docs, on Gemini via OpenRouter as measured.
+ */
+function thinkingChangeKeepsCache(messages: readonly AgentMessage[]): boolean {
+  return findLastAssistantMessage(messages)?.providerThinkingLevel !== undefined;
 }
 
 function findLastAssistantMessage(messages: readonly AgentMessage[]): AssistantMessage | null {

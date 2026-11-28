@@ -10,7 +10,7 @@
 
 import { join } from "node:path";
 
-import type { Agent, ThinkingLevel } from "@earendil-works/pi-agent-core";
+import type { Agent } from "@earendil-works/pi-agent-core";
 import type { AuthStore } from "../../auth/auth-store.js";
 import { type Usage } from "@earendil-works/pi-ai";
 
@@ -55,6 +55,7 @@ import {
   type CommandConfig,
 } from "./resolver.js";
 import { buildMemoryUpdatePrompt, generateToolSummaryFromSession } from "../../agent/session-followups.js";
+import { isThinkingLevel, THINKING_LEVELS } from "../../agent/thinking-levels.js";
 import type { Logger } from "../../app/logging.js";
 import type { AgentConfig, ToolsConfig } from "../../config/muaddib-config.js";
 import type { ArcEventsWatcher } from "../../events/watcher.js";
@@ -1003,16 +1004,15 @@ export class CommandExecutor {
     afterResponse: (result: PromptRunResult) => Promise<void>,
     triggerTs?: string,
   ): Promise<PromptRunResult> {
-    const validThinkingLevels = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
-    if (!validThinkingLevels.has(opts.reasoningEffort as ThinkingLevel)) {
+    if (!isThinkingLevel(opts.reasoningEffort)) {
       throw new Error(
-        `Invalid reasoningEffort '${opts.reasoningEffort}'. Valid values: ${[...validThinkingLevels].join(", ")}`,
+        `Invalid reasoningEffort '${opts.reasoningEffort}'. Valid values: ${THINKING_LEVELS.join(", ")}`,
       );
     }
 
     const agentResult = await runner.prompt(queryText, {
       contextMessages,
-      thinkingLevel: opts.reasoningEffort as ThinkingLevel,
+      thinkingLevel: opts.reasoningEffort,
       visionFallbackModel: opts.visionModel,
       refusalFallbackModels: opts.refusalFallbackModels,
       overloadFallbackModels: opts.overloadFallbackModels,
@@ -1047,6 +1047,7 @@ export class CommandExecutor {
           const memoryPrompt = buildMemoryUpdatePrompt(message.arc, this.agentConfig.tools?.memory, {
             toolCallsCount: agentResult.toolCallsCount ?? 0,
             skillsConfig: this.agentConfig.tools?.skills,
+            shownSystemPrompt: agentResult.session?.systemPrompt,
           }, message.nick);
           await withCostSpan(LLM_CALL_TYPE.MEMORY_UPDATE, {}, () => agentResult.followUp!(memoryPrompt));
         } catch (err) {

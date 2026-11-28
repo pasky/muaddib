@@ -4,6 +4,8 @@ export {
   getArcChatHistoryDir,
   loadArcMemoryFile,
   loadArcUserMemoryFile,
+  formatMemoryBlock,
+  formatUserMemoryBlock,
 } from "./fs.js";
 
 export {

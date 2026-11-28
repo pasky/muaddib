@@ -77,6 +77,16 @@ export function loadArcUserMemoryFile(arc: string, nick: string): string {
   }
 }
 
+/** How MEMORY.md content is shown to the agent (system prompt, memory update). */
+export function formatMemoryBlock(content: string): string {
+  return `<memory file="/workspace/MEMORY.md">\n${content}\n</memory>`;
+}
+
+/** How `/workspace/users/<nick>.md` content is shown to the agent (system prompt, memory update). */
+export function formatUserMemoryBlock(nick: string, content: string): string {
+  return `<user-memory nick="${nick}" file="/workspace/users/${nick}.md">\n${content}\n</user-memory>`;
+}
+
 // ── VM mount table ─────────────────────────────────────────────────────────
 
 export interface CreateVmMountsOptions {

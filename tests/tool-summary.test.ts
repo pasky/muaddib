@@ -124,6 +124,7 @@ describe("generateToolSummaryFromSession", () => {
     expect(followUp).toHaveBeenCalledOnce();
     expect(followUp).toHaveBeenCalledWith(
       buildToolSummaryFollowUpPrompt(["web_search"]),
+      { maxThinkingLevel: "low" },
     );
     expect(followUpSpanName).toBe(LLM_CALL_TYPE.TOOL_SUMMARY);
     expect(logger.error).not.toHaveBeenCalled();

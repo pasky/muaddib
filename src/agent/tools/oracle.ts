@@ -13,6 +13,7 @@ import { LLM_CALL_TYPE } from "../../cost/llm-call-type.js";
 import type { RunnerLogger } from "../session-factory.js";
 import { SessionRunner, type PromptResult } from "../session-runner.js";
 import { generateToolSummaryFromSession } from "../session-followups.js";
+import { isThinkingLevel, THINKING_LEVELS } from "../thinking-levels.js";
 import type { MuaddibTool, ToolContext, ToolSet } from "./types.js";
 
 export interface OracleInput {
@@ -42,17 +43,16 @@ export const ORACLE_EXCLUDED_TOOLS = new Set([
 ]);
 
 const ORACLE_LOG_SEPARATOR = "----------------------------------------------";
-const VALID_ORACLE_THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
 function getOracleThinkingLevel(value: unknown): ThinkingLevel {
   if (value === undefined) {
     return "high";
   }
-  if (typeof value === "string" && VALID_ORACLE_THINKING_LEVELS.has(value as ThinkingLevel)) {
-    return value as ThinkingLevel;
+  if (isThinkingLevel(value)) {
+    return value;
   }
   throw new Error(
-    `Invalid tools.oracle.thinkingLevel '${String(value)}'. Valid values: ${[...VALID_ORACLE_THINKING_LEVELS].join(", ")}`,
+    `Invalid tools.oracle.thinkingLevel '${String(value)}'. Valid values: ${THINKING_LEVELS.join(", ")}`,
   );
 }
 

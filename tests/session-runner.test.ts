@@ -821,6 +821,32 @@ describe("SessionRunner", () => {
     expect(await result.followUp!("update memory")).toBeNull();
   });
 
+  it("followUp caps the thinking level only where the change keeps the prompt cache", async () => {
+    // pi-ai records providerThinkingLevel on a reply when it sent the level as a
+    // per-message marker; otherwise a change alters the top-level setting.
+    const cases: Array<{ marker?: string; level: string; expected: string }> = [
+      { marker: "high", level: "high", expected: "low" },
+      // A cap never raises the level.
+      { marker: "minimal", level: "minimal", expected: "minimal" },
+      { level: "high", expected: "high" },
+    ];
+    for (const { marker, level, expected } of cases) {
+      const ctx = makeMockSession({
+        promptImpl: async (c) => {
+          emitAssistantResponse(c, "Main response.");
+          if (marker) c.session.messages.at(-1).providerThinkingLevel = marker;
+        },
+      });
+      ctx.session.thinkingLevel = level;
+      ctx.session.setThinkingLevel = vi.fn((l: string) => { ctx.session.thinkingLevel = l; });
+      const result = await makeRunner({}).prompt("hello");
+
+      await result.followUp!("summarize tools", { maxThinkingLevel: "low" });
+      expect(ctx.session.thinkingLevel).toBe(expected);
+    }
+  });
+
+
   it("appends refusal fallback suffix to messages after fallback activates", async () => {
     const deliveredTexts: string[] = [];
     let promptCount = 0;
