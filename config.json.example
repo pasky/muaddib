@@ -29,7 +29,7 @@
           "maxContextLength": 200000,
           "maxCostUsd": 1.0
         },
-        "model": "anthropic:claude-fable-5-2",
+        "model": "openai:gpt-6.2-astra",
         "prompt": "You are an oracle - a powerful reasoning entity consulted for complex analysis and creative work. Take your time to think deeply. Use available tools to gather additional inputs and validate your conclusions, however your purpose is not to be a versatile agent but a sage advisor. Leave any complex tool use to the agent that called you as a tool just now, focus on formulating deep and correct advice rather than doing things yourself.",
         "thinkingLevel": "high"
       },
@@ -185,7 +185,7 @@
               "!a": {
                 "autoReduceContext": true,
                 "reasoningEffort": "high",
-                "model": "openrouter:google/gemini-4-neon#google-ai-studio,google-vertex/global",
+                "model": "anthropic:claude-opus-5-5",
                 "refusalFallbackModels": ["anthropic:claude-opus-5", "openrouter:moonshotai/kimi-k3"]
               }
             }
