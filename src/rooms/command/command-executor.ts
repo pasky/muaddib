@@ -32,7 +32,7 @@ import { extractThinking, isNullSentinel } from "../../agent/message.js";
 import type { Message } from "@earendil-works/pi-ai";
 import type { ChatHistoryStore } from "../../history/chat-history-store.js";
 import { PiAiModelAdapter } from "../../models/pi-ai-model-adapter.js";
-import { parseModelSpecList } from "../../models/model-spec.js";
+import { modelStrCore, parseModelSpecList } from "../../models/model-spec.js";
 import {
   checkUserBudget,
   resolveCostPolicyConfig,
@@ -1403,8 +1403,4 @@ export class CommandExecutor {
 
 function currentTimeLine(): string {
   return `Current time: ${formatUtcTime()} UTC.`;
-}
-
-export function modelStrCore(model: unknown): string {
-  return String(model).replace(/(?:[-.\w]*:)?(?:[-.\w]*\/)?([-.\w]+)(?:#[-\w,/]*)?/, "$1");
 }

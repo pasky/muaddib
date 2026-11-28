@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { modelStrCore } from "../src/rooms/command/command-executor.js";
+import { modelStrCore } from "../src/models/model-spec.js";
 import { CommandResolver } from "../src/rooms/command/resolver.js";
 
 const commandConfig = {

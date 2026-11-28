@@ -24,6 +24,11 @@ export class ModelSpecError extends Error {
 
 const MODEL_SPEC_EXAMPLE = "provider:model";
 
+/** Bare model name for display: `openrouter:google/gemini-4-neon#vertex` -> `gemini-4-neon`. */
+export function modelStrCore(model: unknown): string {
+  return String(model).replace(/(?:[-.\w]*:)?(?:[-.\w]*\/)?([-.\w]+)(?:#[-\w,/]*)?/, "$1");
+}
+
 /**
  * Validate a configured model list (e.g. refusalFallbackModels): must be an
  * array of fully-qualified specs.  `label` names the config key in errors.

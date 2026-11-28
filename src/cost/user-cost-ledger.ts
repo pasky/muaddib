@@ -55,9 +55,18 @@ export class UserCostLedger {
     windowHours: number,
     options: GetUserCostInWindowOptions = {},
   ): Promise<number> {
+    const rows = await this.getUserCostRowsInWindow(userArc, windowHours, options);
+    return rows.reduce((total, row) => total + row.cost, 0);
+  }
+
+  async getUserCostRowsInWindow(
+    userArc: string,
+    windowHours: number,
+    options: GetUserCostInWindowOptions = {},
+  ): Promise<UserCostLedgerRow[]> {
     const now = options.now ?? new Date();
     const cutoffMs = now.getTime() - windowHours * 3_600_000;
-    let total = 0;
+    const rows: UserCostLedgerRow[] = [];
 
     for (const date of eachUtcDateBetween(new Date(cutoffMs), now)) {
       for (const row of await this.readRows(this.filePath(userArc, date))) {
@@ -68,11 +77,11 @@ export class UserCostLedger {
         if (options.byok !== undefined && row.byok !== options.byok) {
           continue;
         }
-        total += row.cost;
+        rows.push(row);
       }
     }
 
-    return total;
+    return rows;
   }
 
   private dirPath(userArc: string): string {

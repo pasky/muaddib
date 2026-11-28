@@ -1526,13 +1526,20 @@ describe("RoomMessageHandler", () => {
     try {
       const userArc = buildArc("libera", "alice");
       const ledger = new UserCostLedger(muaddibHome);
-      await ledger.logUserCost(userArc, {
-        ts: new Date().toISOString(),
-        cost: 0.75,
-        byok: false,
-        arc: buildArc("libera", "#test"),
-        model: "openai:gpt-4o-mini",
-      });
+      const spends: Array<[string, string, number]> = [
+        ["#test", "openai:gpt-4o-mini", 0.75],
+        ["##llm", "openrouter:google/gemini-4-neon#google-vertex", 0.5],
+        ["##c", "openrouter:google/gemini-4-neon", 0.3],
+      ];
+      for (const [channel, model, cost] of spends) {
+        await ledger.logUserCost(userArc, {
+          ts: new Date().toISOString(),
+          cost,
+          byok: false,
+          arc: buildArc("libera", channel),
+          model,
+        });
+      }
 
       const incoming = makeMessage("!balance", { isDirect: true, isPrivate: true });
       const sent: string[] = [];
@@ -1557,9 +1564,10 @@ describe("RoomMessageHandler", () => {
         },
       });
 
-      expect(sent[0]).toContain("free usage");
-      expect(sent[0]).toContain("$0.7500 / $2.00");
-      expect(sent[0]).toContain("last 72h");
+      // Top two arcs (this one as "here") and the dominant model across routing variants.
+      expect(sent[0]).toContain(
+        "free usage is $1.55 / $2.00 in the last 72h (here $0.75, ##llm $0.50, +1 more; 52% gemini-4-neon); $0.45 remaining.",
+      );
       expect(sent[0]).toContain("/msg muaddib !setkey");
       expect(sent[0]).not.toContain("openrouter.ai");
     } finally {

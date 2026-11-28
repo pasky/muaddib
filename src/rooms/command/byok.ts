@@ -5,7 +5,7 @@
  * separate from core agent invocation.
  */
 
-import { parseModelSpec } from "../../models/model-spec.js";
+import { modelStrCore, parseModelSpec } from "../../models/model-spec.js";
 import {
   checkUserBudget,
   resolveCostPolicyConfig,
@@ -17,7 +17,8 @@ import {
   type UserKeyStore,
 } from "../../cost/user-key-store.js";
 import type { UserPolicyStore, TriggerModelEntry } from "../../cost/user-policy-store.js";
-import type { UserCostLedger } from "../../cost/user-cost-ledger.js";
+import type { UserCostLedger, UserCostLedgerRow } from "../../cost/user-cost-ledger.js";
+import { parseArc } from "../room-gateway.js";
 import { dmCommandReference, type RoomMessage } from "../message.js";
 import type { CommandConfig } from "./resolver.js";
 
@@ -116,13 +117,44 @@ export async function handleBalanceCommand(
 
   const spent = status.spent ?? 0;
   const remaining = status.remaining ?? Math.max(0, policy.freeTierBudgetUsd - spent);
+  const windowHours = status.windowHours ?? policy.freeTierWindowHours;
+  const breakdown = formatSpendBreakdown(
+    await ledger.getUserCostRowsInWindow(userArc, windowHours, { byok: false }),
+    message.arc,
+  );
 
   if (status.state === "over_budget") {
-    await deliver(`${message.nick}: your free budget is exhausted — $${spent.toFixed(4)} / $${policy.freeTierBudgetUsd.toFixed(2)} in the last ${policy.freeTierWindowHours}h. To keep using me, bring your own OpenRouter key: ${dmCommandReference(message, "!setkey")}`);
+    await deliver(`${message.nick}: your free budget is exhausted — $${spent.toFixed(2)} / $${policy.freeTierBudgetUsd.toFixed(2)} in the last ${policy.freeTierWindowHours}h${breakdown}. To keep using me, bring your own OpenRouter key: ${dmCommandReference(message, "!setkey")}`);
     return;
   }
 
-  await deliver(`${message.nick}: free usage is $${spent.toFixed(4)} / $${policy.freeTierBudgetUsd.toFixed(2)} in the last ${policy.freeTierWindowHours}h; $${remaining.toFixed(4)} remaining. ${byokRef}`);
+  await deliver(`${message.nick}: free usage is $${spent.toFixed(2)} / $${policy.freeTierBudgetUsd.toFixed(2)} in the last ${policy.freeTierWindowHours}h${breakdown}; $${remaining.toFixed(2)} remaining. ${byokRef}`);
+}
+
+/**
+ * Where the spend went, briefly: ` (##llm $4.70, here $4.63; 87% gemini-4-neon)`
+ * - the top two arcs and the dominant model.
+ */
+function formatSpendBreakdown(rows: UserCostLedgerRow[], hereArc: string): string {
+  const total = rows.reduce((sum, row) => sum + row.cost, 0);
+  if (!(total > 0)) {
+    return "";
+  }
+  const ranked = (key: (row: UserCostLedgerRow) => string): Array<[string, number]> => {
+    const totals = new Map<string, number>();
+    for (const row of rows) {
+      totals.set(key(row), (totals.get(key(row)) ?? 0) + row.cost);
+    }
+    return [...totals].sort((a, b) => b[1] - a[1]);
+  };
+
+  const arcs = ranked((row) => row.arc === hereArc ? "here" : parseArc(row.arc).channelName);
+  const shown = arcs.slice(0, 2).map(([name, cost]) => `${name} $${cost.toFixed(2)}`);
+  if (arcs.length > 2) {
+    shown.push(`+${arcs.length - 2} more`);
+  }
+  const [model, modelCost] = ranked((row) => modelStrCore(row.model))[0];
+  return ` (${shown.join(", ")}; ${Math.round(modelCost / total * 100)}% ${model})`;
 }
 
 export async function handleSetModelCommand(
