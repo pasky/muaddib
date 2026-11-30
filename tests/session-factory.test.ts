@@ -871,7 +871,7 @@ describe("createAgentSessionForInvocation", () => {
     expect(agent.steer).not.toHaveBeenCalled();
   });
 
-  it("transformContext injects progress nudge on first tool-using turn with high reasoning, not on second", async () => {
+  it("transformContext injects initial progress nudge on turn 0/1 with high reasoning until first report, not on turn 2", async () => {
     const ctx = await createAgentSessionForInvocation({
       model: "openai:gpt-4o-mini",
       systemPrompt: { mode: "system" },
@@ -885,17 +885,29 @@ describe("createAgentSessionForInvocation", () => {
 
     const transform = await getTransform(ctx);
 
-    // First turn (turnCount=1, high reasoning) → nudge injected
+    // Turn 0 (high reasoning, nothing sent yet) → initial nudge injected
+    const out0 = await transform([userMsg()]);
+    expect(hasMetaInLast(out0)).toBe(true);
+    expect((out0.at(-1) as any).content[0].text).toContain("brief");
+
+    // Turn 1 (still nothing sent, e.g. turn 0 skipped status) → fallback nudge injected
     const afterTurn1 = toolUseContext(); // 1 assistant turn
     const out1 = await transform(afterTurn1);
     expect(hasMetaInLast(out1)).toBe(true);
     expect((out1.at(-1) as any).content[0].text).toContain("brief");
 
-    // Second turn (turnCount=2, threshold=9999s not met, not first turn) → no nudge
+    // Turn 2 (threshold=9999s not met, past turn 0/1) → no nudge
     const afterTurn2 = toolUseContext(1); // 2 assistant turns
     const out2 = await transform(afterTurn2);
     expect(hasMetaInLast(out2)).toBe(false);
     expect(out2).toHaveLength(afterTurn2.length);
+
+    // Once turn 0 has delivered a status, turn 1 does not nudge again
+    ctx.responseTracker.lastResponseAt = Date.now();
+    ctx.responseTracker.responseCount = 1;
+    const out1AfterReport = await transform(afterTurn1);
+    expect(hasMetaInLast(out1AfterReport)).toBe(false);
+    expect(out1AfterReport).toHaveLength(afterTurn1.length);
   });
 
   it("suppresses progress nudge near session limit (80% of token budget)", async () => {

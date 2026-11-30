@@ -851,7 +851,6 @@ export class CommandExecutor {
       systemPromptRunContext: [currentTimeLine(), systemPromptRunContext].filter(Boolean).join(" "),
       toolSet,
       metaReminder: promptReminder,
-      progressThresholdSeconds: this.agentConfig.progress?.thresholdSeconds,
       onResponse,
       logger,
       onAgentCreated,

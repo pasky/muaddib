@@ -4074,14 +4074,17 @@ describe("RoomMessageHandler", () => {
 
     const sent: string[] = [];
     let finalTurnOnly: boolean | undefined;
+    let progressThresholdSeconds: number | undefined;
     const proactivePromptReached = createDeferred<void>();
 
     const handler = createHandler({
       roomConfig: proactiveRoomConfig as any,
+      configData: { agent: { progress: { thresholdSeconds: 30 } } },
       history,
       runnerFactory: (input) => ({
         prompt: async () => {
           finalTurnOnly = input.finalTurnOnly;
+          progressThresholdSeconds = input.progressThresholdSeconds;
           proactivePromptReached.resolve();
           // A draft answer, then (after a steered "someone already answered")
           // the final turn withdraws it with NULL.
@@ -4112,6 +4115,7 @@ describe("RoomMessageHandler", () => {
     await new Promise((r) => setImmediate(r));
 
     expect(finalTurnOnly).toBe(true);
+    expect(progressThresholdSeconds).toBeUndefined();
     expect(sent).toEqual([]);
     const rows = await history.getFullHistory("libera##test");
     expect(rows.filter((row) => row.role === "assistant")).toHaveLength(0);

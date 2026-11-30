@@ -216,8 +216,11 @@ describe("SessionRunner", () => {
       expect(ctx.ensureProviderKey).toHaveBeenCalledWith("openai");
       expect(unsubscribe).not.toHaveBeenCalled();
       // Retry diagnostic is sent through onResponse (visible in normal mode)
+      // and counts toward responseTracker so subsequent turns don't treat it
+      // as total silence.
       expect(deliveredTexts).toContain("final answer");
       expect(deliveredTexts.some(t => t.startsWith("Error: empty assistant text"))).toBe(true);
+      expect(ctx.responseTracker.responseCount).toBe(2);
       await result.session!.dispose();
       expect(unsubscribe).toHaveBeenCalledTimes(1);
     } finally {

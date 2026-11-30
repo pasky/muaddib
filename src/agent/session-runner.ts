@@ -438,7 +438,13 @@ export class SessionRunner {
         const delaySec = EMPTY_RETRY_DELAYS_MS[i] / 1_000;
         const retryMsg = `Error: empty assistant text (stopReason=${reason}${errorDetail}), retrying in ${delaySec}s (${i + 1}/${EMPTY_RETRY_DELAYS_MS.length})`;
         this.logger.error(retryMsg);
-        await this.onResponse?.(retryMsg, { interim: true });
+        if (this.onResponse) {
+          queueResponseDelivery(retryMsg, true);
+          await pendingResponseDelivery;
+          if (pendingResponseError !== null) {
+            throw pendingResponseError;
+          }
+        }
         await new Promise((resolve) => setTimeout(resolve, EMPTY_RETRY_DELAYS_MS[i]));
         await session.prompt(this.emptyCompletionRetryPrompt);
         this.logLlmIo(`after_empty_retry_${i + 1}`, session.messages);

@@ -111,22 +111,44 @@ describe("SessionLimits", () => {
     expect(turn(limits, usage(1_000, 0), "toolUse")).toBe(true);
   });
 
-  it("progress nudge asks for a machine-readable <status> tag alongside further tool calls", () => {
-    const limits = new SessionLimits(100_000, 1.0);
-    const decider = createNudgeDecider(
-      limits,
-      Date.now() - 60_000,
-      "high",
-      { lastResponseAt: Date.now() - 60_000, responseCount: 0 },
-      undefined,
-      10,
-    );
-    const nudge = decider(1);
-    expect(nudge).toBeTruthy();
-    // The tag is what lets the runner drop a status line the model glued onto
-    // its final answer; plain prose instructions alone are not enforceable.
-    expect(nudge).toContain("<status>");
-    expect(nudge).toContain("</status>");
+  it("progress nudge splits initial ack (turn 0/1) from strict follow-up updates", () => {
+    const now = 10_000_000;
+    vi.useFakeTimers({ now });
+    try {
+      const limits = new SessionLimits(100_000, 1.0);
+      const tracker = { lastResponseAt: 0, responseCount: 0 };
+      const highDecider = createNudgeDecider(limits, now, "high", tracker, undefined, 30);
+
+      // Turn 0, high reasoning, nothing sent yet → initial heads-up nudge
+      const turn0 = highDecider(0);
+      expect(turn0).toBeTruthy();
+      expect(turn0).toContain("<status>");
+      expect(turn0).toContain("</status>");
+      expect(turn0).toContain("same turn");
+      expect(turn0).not.toContain("Do not narrate routine steps");
+
+      // Turn 0, low/off reasoning, threshold not elapsed → no nudge
+      const offDecider = createNudgeDecider(limits, now, "off", tracker, undefined, 30);
+      expect(offDecider(0)).toBeNull();
+
+      // Turn 1, high reasoning, still nothing sent → same initial nudge as fallback
+      expect(highDecider(1)).toBe(turn0);
+
+      // Once a status has been delivered, turn 1 high-reasoning shortcut does NOT re-fire
+      tracker.lastResponseAt = now;
+      tracker.responseCount = 1;
+      expect(highDecider(1)).toBeNull();
+
+      // After backoff elapses (60s for responseCount=1), follow-up uses strict anti-chatter wording
+      vi.setSystemTime(now + 60_000);
+      const followUp = highDecider(2);
+      expect(followUp).toBeTruthy();
+      expect(followUp).toContain("<status>");
+      expect(followUp).toContain("</status>");
+      expect(followUp).toContain("Do not narrate routine steps");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("progress nudge threshold doubles per delivered response, capped at 8×", () => {

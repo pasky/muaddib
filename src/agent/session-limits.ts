@@ -17,6 +17,12 @@ export interface ResponseTracker {
  */
 const MAX_PROGRESS_BACKOFF_DOUBLINGS = 3;
 
+const INITIAL_PROGRESS_NUDGE =
+  "*If* you are going to call tools for a multi-step or time-consuming task, put an extremely brief one-line <status>...</status> first describing what you are doing, then make the tool call in this same turn so the user gets quick feedback (skip <status> if you are answering now or just doing a single quick lookup; it is machine-readable and dropped when you answer). Never put your actual answer inside <status>.";
+
+const SUBSEQUENT_PROGRESS_NUDGE =
+  "*If* you are going to call more tools *and* have something worth telling the user (a key finding, a change of plan, or a heads-up that this will take a while), put an extremely brief one-line <status>...</status> first, then make the tool call in this same turn (machine-readable: a status note is dropped instead of delivered when it turns out you are already answering). Do not narrate routine steps - when in doubt, skip the status. Never put your actual answer inside <status>. Continue now.";
+
 /**
  * Boundary between the preloaded context and this invocation's own turns,
  * held as the identity of the last preloaded message rather than as an index:
@@ -149,14 +155,18 @@ export function createNudgeDecider(
       const now = Date.now();
       const lastActivity = Math.max(sessionStartTime, responseTracker.lastResponseAt);
       const elapsedSinceLastReport = (now - lastActivity) / 1000;
+      const hasReported = responseTracker.responseCount > 0;
       const threshold = progressThresholdSeconds *
         2 ** Math.min(responseTracker.responseCount, MAX_PROGRESS_BACKOFF_DOUBLINGS);
-      const isFirstTurnHighReasoning =
-        turnCount === 1 &&
-        (thinkingLevel === "medium" || thinkingLevel === "high" || thinkingLevel === "xhigh" || thinkingLevel === "max");
+      const isHighReasoning =
+        thinkingLevel === "medium" || thinkingLevel === "high" || thinkingLevel === "xhigh" || thinkingLevel === "max";
+      // Before the user has received any update, nudge early on turn 0 (so slow
+      // first tools/tasks get an upfront heads-up) and fall back to turn 1 if
+      // turn 0 skipped it. Once any update has gone out, rely on the timer.
+      const isEarlyHighReasoning = !hasReported && isHighReasoning && (turnCount === 0 || turnCount === 1);
 
-      if (isFirstTurnHighReasoning || elapsedSinceLastReport >= threshold) {
-        parts.push("*If* you are going to call more tools *and* have something worth telling the user (a key finding, a change of plan, or a heads-up that this will take a while), write also an extremely brief one-line status wrapped in <status>...</status> tags (they are machine-readable: a status note is dropped instead of delivered when it turns out you are already answering). Do not narrate routine steps - when in doubt, skip the status. Never put your actual answer inside <status>. Continue now.");
+      if (isEarlyHighReasoning || elapsedSinceLastReport >= threshold) {
+        parts.push(hasReported ? SUBSEQUENT_PROGRESS_NUDGE : INITIAL_PROGRESS_NUDGE);
       }
     }
 
