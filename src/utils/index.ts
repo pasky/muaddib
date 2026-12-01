@@ -111,12 +111,9 @@ export function normalizeName(name: string): string {
  * The last 5 characters give "HH:MM" for compact timestamps.
  */
 export function formatUtcTime(date = new Date()): string {
-  const fmt = new Intl.DateTimeFormat("sv-SE", {
-    year: "numeric", month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", hour12: false,
-    timeZone: "UTC",
-  });
-  return fmt.format(date);
+  // Locale-independent: Intl "sv-SE" silently falls back to en-US
+  // ("12/01/2026, 02:09") on small-ICU Node builds (e.g. Alpine's nodejs).
+  return date.toISOString().slice(0, 16).replace("T", " ");
 }
 
 /** Current wall-clock time in fractional seconds (for debounce comparisons). */
