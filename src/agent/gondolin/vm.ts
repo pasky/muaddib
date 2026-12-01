@@ -7,7 +7,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { accessSync, constants as fsConstants, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
 
 import type {
@@ -16,7 +15,7 @@ import type {
   ReadOperations,
   WriteOperations,
 } from "@earendil-works/pi-coding-agent";
-import type { HttpFetch, VM } from "@earendil-works/gondolin";
+import type { VM } from "@earendil-works/gondolin";
 
 import type { AuthStore } from "../../auth/auth-store.js";
 
@@ -28,7 +27,6 @@ import { getArcWorkspacePath, getArcCheckpointPath, getArcSessionRecordsDir, cre
 import { createVmHttpHooks, createVmSshEgress } from "./network.js";
 import { resolveGondolinEnv } from "./env.js";
 import { getMuaddibHome } from "../../config/paths.js";
-import { resolveLocalArtifactFilePath } from "../tools/url-utils.js";
 
 // ── VM cache: one VM per arc ───────────────────────────────────────────────
 
@@ -307,72 +305,6 @@ async function checkpointVmWithOverwriteWorkaround(
   }
 }
 
-function createVmFetch(
-  artifactsPath: string | undefined,
-  artifactsUrl: string | undefined,
-  upstreamFetch: HttpFetch,
-): HttpFetch {
-  const artifactsHostname = artifactsUrl ? new URL(artifactsUrl).hostname : undefined;
-  return async (input, init) => {
-    const url = typeof input === "string"
-      ? input
-      : ("url" in input && typeof input.url === "string")
-          ? input.url
-          : String(input);
-
-    try {
-      const filePath = resolveLocalArtifactFilePath(url, artifactsUrl, artifactsPath);
-      if (!filePath) {
-        // The artifacts host bypasses the internal-IP block (createVmHttpHooks) so
-        // its files resolve even on loopback; never let that route reach anything
-        // else it serves (e.g. Apache's `Require local` /server-status).
-        if (artifactsHostname !== undefined && new URL(url).hostname === artifactsHostname) {
-          return new Response("Not Found", { status: 404, statusText: "Not Found" }) as any;
-        }
-        return upstreamFetch(input, init);
-      }
-
-      const requestMethod = init?.method ?? (
-        typeof input === "object" && input !== null && "method" in input && typeof input.method === "string"
-          ? input.method
-          : "GET"
-      );
-      const method = requestMethod.toUpperCase();
-      if (method !== "GET" && method !== "HEAD") {
-        return new Response(`Method ${method} Not Allowed`, {
-          status: 405,
-          statusText: "Method Not Allowed",
-        }) as any;
-      }
-
-      const data = await readFile(filePath);
-      return new Response(method === "HEAD" ? null : data, {
-        status: 200,
-        statusText: "OK",
-        headers: {
-          "content-length": String(data.length),
-          "content-type": "application/octet-stream",
-        },
-      }) as any;
-    } catch (error) {
-      if (error instanceof Error && error.message === "Path traversal detected") {
-        return new Response("Forbidden", { status: 403, statusText: "Forbidden" }) as any;
-      }
-
-      const code = typeof (error as { code?: unknown })?.code === "string"
-        ? (error as { code: string }).code
-        : undefined;
-      if (code === "EACCES" || code === "EPERM") {
-        return new Response("Forbidden", { status: 403, statusText: "Forbidden" }) as any;
-      }
-      if (code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR") {
-        return new Response("Not Found", { status: 404, statusText: "Not Found" }) as any;
-      }
-      throw error;
-    }
-  };
-}
-
 // ── VM creation ────────────────────────────────────────────────────────────
 
 async function ensureVm(opts: VmSessionOptions): Promise<VM> {
@@ -431,7 +363,7 @@ async function ensureVm(opts: VmSessionOptions): Promise<VM> {
       const { httpHooks, env: placeholderEnv, fetch: networkFetch } = await createVmHttpHooks({
         arc,
         blockedCidrs: config.blockedCidrs ?? [],
-        artifactsUrl,
+        ...(artifactsUrl && artifactsPath ? { artifacts: { url: artifactsUrl, path: artifactsPath } } : {}),
         autoApproveRegexes: urlAllowRegexes,
         secrets: secretEnv,
         logger,
@@ -472,7 +404,7 @@ async function ensureVm(opts: VmSessionOptions): Promise<VM> {
 
       const vmOptions: import("@earendil-works/gondolin").VMOptions = {
         vfs: { mounts },
-        fetch: createVmFetch(artifactsPath, artifactsUrl, networkFetch),
+        fetch: networkFetch,
         httpHooks,
         ...(sshEgress ? { ssh: sshEgress.ssh } : {}),
         ...(Object.keys(combinedEnv).length > 0 ? { env: combinedEnv } : {}),

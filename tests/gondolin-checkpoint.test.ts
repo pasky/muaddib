@@ -36,6 +36,7 @@ import {
   ARC,
   type FakeVm,
   fakeSshPublicKey,
+  getLastCreateHttpHooksOptions,
   getLastVmOptions,
   gondolinConfig,
   makeFakeVm,
@@ -881,16 +882,16 @@ describe("gondolin — bundled skills", () => {
   });
 });
 
-// ── Artifact hostname HTTP policy exemption ────────────────────────────────
+// ── Artifact hostname gets no internal-range exemption ─────────────────────
 
-describe("gondolin — artifact hostname HTTP policy exemption", () => {
-  it("allows private IPs for tools.artifacts.url hostname while keeping other private IPs blocked", async () => {
+describe("gondolin — artifact hostname HTTP policy", () => {
+  it("keeps the internal-range block for tools.artifacts.url hostname", async () => {
     const fakeVm = makeFakeVm();
     await registerFakeVm(fakeVm);
 
     const { tools } = createGondolinTools({
       arc: "artifact-host-policy-arc",
-      config: { ...gondolinConfig, blockedCidrs: ["203.0.113.0/24"] },
+      config: gondolinConfig,
       toolsConfig: { artifacts: { path: "/tmp/artifacts", url: "https://artifacts.internal/files" } },
     });
 
@@ -898,9 +899,7 @@ describe("gondolin — artifact hostname HTTP policy exemption", () => {
     const bashTool = tools.find((t) => t.name === "bash")!;
     await bashTool.execute("id", { command: "echo hi" }, new AbortController().signal, () => {});
 
-    const gondolin = await import("@earendil-works/gondolin");
-    // @ts-expect-error test-only
-    const httpHookOptions = gondolin.createHttpHooks.mock.calls.at(-1)?.[0] as {
+    const httpHookOptions = await getLastCreateHttpHooksOptions<{
       blockInternalRanges: boolean;
       isIpAllowed: (info: {
         hostname: string;
@@ -909,41 +908,22 @@ describe("gondolin — artifact hostname HTTP policy exemption", () => {
         port: number;
         protocol: "http" | "https";
       }) => Promise<boolean> | boolean;
-    };
+    }>();
 
     expect(httpHookOptions.blockInternalRanges).toBe(false);
-
-    expect(
-      await Promise.resolve(httpHookOptions.isIpAllowed({
-        hostname: "artifacts.internal",
-        ip: "10.0.0.5",
-        family: 4,
-        port: 443,
-        protocol: "https",
-      })),
-    ).toBe(true);
-
-    expect(
-      await Promise.resolve(httpHookOptions.isIpAllowed({
-        hostname: "elsewhere.internal",
-        ip: "10.0.0.5",
-        family: 4,
-        port: 443,
-        protocol: "https",
-      })),
-    ).toBe(false);
-
-    // The artifact hostname bypasses only the internal-range block; explicit
-    // blockedCidrs still apply.
-    expect(
-      await Promise.resolve(httpHookOptions.isIpAllowed({
-        hostname: "artifacts.internal",
-        ip: "203.0.113.42",
-        family: 4,
-        port: 443,
-        protocol: "https",
-      })),
-    ).toBe(false);
+    // Its artifacts are served by onRequest before any IP check; a network route
+    // to a loopback/private artifacts host would expose whatever else it serves.
+    for (const ip of ["127.0.1.1", "10.0.0.5"]) {
+      expect(
+        await Promise.resolve(httpHookOptions.isIpAllowed({
+          hostname: "artifacts.internal",
+          ip,
+          family: 4,
+          port: 443,
+          protocol: "https",
+        })),
+      ).toBe(false);
+    }
   });
 });
 
@@ -969,187 +949,106 @@ describe("gondolin — artifact prompt hints", () => {
   });
 });
 
-describe("gondolin — artifact URL fetch interception", () => {
-  it("serves viewer and raw artifact URLs from disk without upstream fetch", async () => {
-    const artifactsPath = mkdtempSync(join(tmpdir(), "muaddib-gondolin-artifacts-"));
-    writeFileSync(join(artifactsPath, "note.txt"), "artifact body", "utf8");
+describe("gondolin — artifact host requests answered by onRequest", () => {
+  const trustArtifactsHost = {
+    ...gondolinConfig,
+    arcs: { "*": { urlAllowRegexes: ["^https?://art\\.example\\.com/"] } },
+  };
 
+  // Gondolin runs onRequest before any policy/DNS/IP check, for plain HTTP and
+  // WebSocket upgrades alike: a Response from it never touches the network.
+  async function artifactOnRequest(
+    arc: string,
+    artifactsPath: string,
+    config: typeof gondolinConfig = trustArtifactsHost,
+  ): Promise<(url: string, init?: RequestInit) => Promise<Response | undefined>> {
     const fakeVm = makeFakeVm();
     await registerFakeVm(fakeVm);
 
-    const upstreamFetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response("upstream body", { status: 200, headers: { "content-type": "text/plain" } }),
-    );
-
     const { tools } = createGondolinTools({
-      arc: "artifact-fetch-arc",
-      config: gondolinConfig,
+      arc,
+      config,
       toolsConfig: { artifacts: { path: artifactsPath, url: "https://art.example.com/files" } },
     });
-
     const bashTool = tools.find((t) => t.name === "bash")!;
     await bashTool.execute("id", { command: "echo hi" }, new AbortController().signal, () => {});
 
-    const gondolin = await import("@earendil-works/gondolin");
-    // @ts-expect-error test-only
-    const opts = gondolin.__lastVmOptions.value as { fetch?: typeof fetch };
+    const { onRequest } = await getLastCreateHttpHooksOptions<{
+      onRequest?: (request: Request) => Promise<Response | undefined>;
+    }>();
+    expect(onRequest).toBeTypeOf("function");
+    return async (url, init) => await onRequest!(new Request(url, init));
+  }
 
-    expect(opts.fetch).toBeTypeOf("function");
+  it("serves viewer and raw artifact URLs from disk", async () => {
+    const artifactsPath = mkdtempSync(join(tmpdir(), "muaddib-gondolin-artifacts-"));
+    writeFileSync(join(artifactsPath, "note.txt"), "artifact body", "utf8");
+    const onRequest = await artifactOnRequest("artifact-fetch-arc", artifactsPath);
 
-    const viewerResponse = await opts.fetch!("https://art.example.com/files/?note.txt");
+    const viewerResponse = (await onRequest("https://art.example.com/files/?note.txt"))!;
     expect(await viewerResponse.text()).toBe("artifact body");
     expect(viewerResponse.headers.get("content-type")).toBe("application/octet-stream");
 
-    const rawResponse = await opts.fetch!("https://art.example.com/files/note.txt");
+    const rawResponse = (await onRequest("https://art.example.com/files/note.txt"))!;
     expect(await rawResponse.text()).toBe("artifact body");
 
-    const headResponse = await opts.fetch!("https://art.example.com/files/?note.txt", { method: "HEAD" });
+    const headResponse = (await onRequest("https://art.example.com/files/?note.txt", { method: "HEAD" }))!;
     expect(headResponse.status).toBe(200);
     expect(await headResponse.text()).toBe("");
-
-    expect(upstreamFetch).not.toHaveBeenCalled();
-    upstreamFetch.mockRestore();
   });
 
   it("rejects path traversal with 403", async () => {
     const artifactsPath = mkdtempSync(join(tmpdir(), "muaddib-gondolin-artifacts-"));
     writeFileSync(join(artifactsPath, "legit.txt"), "ok", "utf8");
+    const onRequest = await artifactOnRequest("traversal-arc", artifactsPath);
 
-    const fakeVm = makeFakeVm();
-    await registerFakeVm(fakeVm);
-
-    const { tools } = createGondolinTools({
-      arc: "traversal-arc",
-      config: gondolinConfig,
-      toolsConfig: { artifacts: { path: artifactsPath, url: "https://art.example.com/files" } },
-    });
-
-    const bashTool = tools.find((t) => t.name === "bash")!;
-    await bashTool.execute("id", { command: "echo hi" }, new AbortController().signal, () => {});
-
-    const gondolin = await import("@earendil-works/gondolin");
-    // @ts-expect-error test-only
-    const opts = gondolin.__lastVmOptions.value as { fetch?: typeof fetch };
-    const vmFetch = opts.fetch!;
-
-    // Plain traversal
-    const r1 = await vmFetch("https://art.example.com/files/../../etc/passwd");
-    expect(r1.status).toBe(403);
-
-    // Encoded traversal
-    const r2 = await vmFetch("https://art.example.com/files/%2e%2e%2f%2e%2e%2fetc/passwd");
-    expect(r2.status).toBe(403);
-
-    // Viewer-form traversal
-    const r3 = await vmFetch("https://art.example.com/files/?../../etc/passwd");
-    expect(r3.status).toBe(403);
+    for (const [url, status] of [
+      // URL parsing resolves a literal ../ out of the artifacts prefix: just another host path
+      ["https://art.example.com/files/../../etc/passwd", 404],
+      ["https://art.example.com/files/%2e%2e%2f%2e%2e%2fetc/passwd", 403],
+      ["https://art.example.com/files/?../../etc/passwd", 403],
+    ] as const) {
+      expect((await onRequest(url))?.status, url).toBe(status);
+    }
   });
 
   it("returns 405 for non-GET/HEAD methods on artifact URLs", async () => {
     const artifactsPath = mkdtempSync(join(tmpdir(), "muaddib-gondolin-artifacts-"));
     writeFileSync(join(artifactsPath, "note.txt"), "body", "utf8");
-
-    const fakeVm = makeFakeVm();
-    await registerFakeVm(fakeVm);
-
-    const { tools } = createGondolinTools({
-      arc: "method-arc",
-      config: gondolinConfig,
-      toolsConfig: { artifacts: { path: artifactsPath, url: "https://art.example.com/files" } },
-    });
-
-    const bashTool = tools.find((t) => t.name === "bash")!;
-    await bashTool.execute("id", { command: "echo hi" }, new AbortController().signal, () => {});
-
-    const gondolin = await import("@earendil-works/gondolin");
-    // @ts-expect-error test-only
-    const opts = gondolin.__lastVmOptions.value as { fetch?: typeof fetch };
-    const vmFetch = opts.fetch!;
+    const onRequest = await artifactOnRequest("method-arc", artifactsPath);
 
     for (const method of ["POST", "PUT", "DELETE", "PATCH"]) {
-      const r = await vmFetch("https://art.example.com/files/?note.txt", { method });
+      const r = (await onRequest("https://art.example.com/files/?note.txt", { method }))!;
       expect(r.status, `expected 405 for ${method}`).toBe(405);
     }
   });
 
-  it("returns 404 for nonexistent artifact files", async () => {
+  it("answers every other URL on the artifacts host with 404", async () => {
     const artifactsPath = mkdtempSync(join(tmpdir(), "muaddib-gondolin-artifacts-"));
+    const onRequest = await artifactOnRequest("artifact-host-only-arc", artifactsPath);
 
-    const fakeVm = makeFakeVm();
-    await registerFakeVm(fakeVm);
-
-    const { tools } = createGondolinTools({
-      arc: "notfound-arc",
-      config: gondolinConfig,
-      toolsConfig: { artifacts: { path: artifactsPath, url: "https://art.example.com/files" } },
-    });
-
-    const bashTool = tools.find((t) => t.name === "bash")!;
-    await bashTool.execute("id", { command: "echo hi" }, new AbortController().signal, () => {});
-
-    const gondolin = await import("@earendil-works/gondolin");
-    // @ts-expect-error test-only
-    const opts = gondolin.__lastVmOptions.value as { fetch?: typeof fetch };
-
-    const r = await opts.fetch!("https://art.example.com/files/nonexistent.txt");
-    expect(r.status).toBe(404);
-  });
-
-  it("never sends other URLs on the artifacts host upstream", async () => {
-    // The artifacts host is exempt from the internal-IP block so its files resolve
-    // even on loopback; anything else it serves (e.g. Apache's `Require local`
-    // /server-status) must not become reachable through that exemption.
-    const fakeVm = makeFakeVm();
-    await registerFakeVm(fakeVm);
-
-    const upstreamFetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("leak", { status: 200 }));
-
-    const { tools } = createGondolinTools({
-      arc: "artifact-host-only-arc",
-      config: gondolinConfig,
-      toolsConfig: { artifacts: { path: "/tmp/artifacts", url: "https://art.example.com/files" } },
-    });
-
-    const bashTool = tools.find((t) => t.name === "bash")!;
-    await bashTool.execute("id", { command: "echo hi" }, new AbortController().signal, () => {});
-
-    const gondolin = await import("@earendil-works/gondolin");
-    // @ts-expect-error test-only
-    const opts = gondolin.__lastVmOptions.value as { fetch?: typeof fetch };
-
-    for (const url of ["https://art.example.com/server-status", "https://ART.example.com:443/files/", "http://art.example.com/x"]) {
-      const r = await opts.fetch!(url);
-      expect(r.status, url).toBe(404);
+    for (const url of [
+      "https://art.example.com/files/nonexistent.txt",
+      "https://art.example.com/server-status",
+      "https://ART.example.com:443/files/",
+      "http://art.example.com/x",
+    ]) {
+      expect((await onRequest(url))?.status, url).toBe(404);
     }
-    expect(upstreamFetch).not.toHaveBeenCalled();
-    upstreamFetch.mockRestore();
   });
 
-  it("falls back to upstream fetch for non-artifact URLs", async () => {
-    const fakeVm = makeFakeVm();
-    await registerFakeVm(fakeVm);
+  it("keeps the URL trust check for artifact reads", async () => {
+    const artifactsPath = mkdtempSync(join(tmpdir(), "muaddib-gondolin-artifacts-"));
+    writeFileSync(join(artifactsPath, "note.txt"), "body", "utf8");
+    const onRequest = await artifactOnRequest("artifact-untrusted-arc", artifactsPath, gondolinConfig);
 
-    const upstreamFetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response("upstream body", { status: 200, headers: { "content-type": "text/plain" } }),
-    );
+    expect((await onRequest("https://art.example.com/files/note.txt"))?.status).toBe(403);
+  });
 
-    const { tools } = createGondolinTools({
-      arc: "non-artifact-fetch-arc",
-      config: gondolinConfig,
-      toolsConfig: { artifacts: { path: "/tmp/artifacts", url: "https://art.example.com/files" } },
-    });
+  it("leaves non-artifact hosts to the network path", async () => {
+    const onRequest = await artifactOnRequest("non-artifact-fetch-arc", "/tmp/artifacts");
 
-    const bashTool = tools.find((t) => t.name === "bash")!;
-    await bashTool.execute("id", { command: "echo hi" }, new AbortController().signal, () => {});
-
-    const gondolin = await import("@earendil-works/gondolin");
-    // @ts-expect-error test-only
-    const opts = gondolin.__lastVmOptions.value as { fetch?: typeof fetch };
-
-    const response = await opts.fetch!("https://example.com/other.txt");
-    expect(await response.text()).toBe("upstream body");
-    expect(upstreamFetch).toHaveBeenCalledWith("https://example.com/other.txt", undefined);
-    upstreamFetch.mockRestore();
+    expect(await onRequest("https://example.com/other.txt")).toBeUndefined();
   });
 });
 
@@ -1664,7 +1563,8 @@ describe("gondolin — vmMemoryMb/qemuPath passthrough to sandbox options", () =
     const fakeVm = makeFakeVm();
     await registerFakeVm(fakeVm);
 
-    const config = { ...gondolinConfig, vmMemoryMb: 2048, qemuPath: "/opt/q/qemu-system-x86_64-seccomp" };
+    const qemuPath = "/opt/q/qemu-system-x86_64-seccomp";
+    const config = { ...gondolinConfig, vmMemoryMb: 2048, qemuPath };
     const { tools } = createGondolinTools({ arc: "mem-arc", config });
     const bashTool = tools.find((t) => t.name === "bash")!;
     await bashTool.execute("id", { command: "echo hi" }, new AbortController().signal, () => {});
@@ -1673,7 +1573,7 @@ describe("gondolin — vmMemoryMb/qemuPath passthrough to sandbox options", () =
     // @ts-expect-error test-only
     const opts = gondolin.__lastVmOptions.value as { sandbox?: { memory?: string; qemuPath?: string } };
     expect(opts.sandbox?.memory).toBe("2048M");
-    expect(opts.sandbox?.qemuPath).toBe("/opt/q/qemu-system-x86_64-seccomp");
+    expect(opts.sandbox?.qemuPath).toBe(qemuPath);
   });
 
   it("omits sandbox.memory and qemuPath when not set", async () => {

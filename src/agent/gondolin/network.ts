@@ -7,6 +7,7 @@
  */
 
 import { generateKeyPair } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
 
 import type { VMOptions } from "@earendil-works/gondolin";
@@ -14,6 +15,7 @@ import type { VMOptions } from "@earendil-works/gondolin";
 import type { Logger } from "../../app/logging.js";
 import { NetworkBoundaryService } from "../network-boundary-service.js";
 import { getRedirectTarget } from "../network-boundary.js";
+import { resolveLocalArtifactFilePath } from "../tools/url-utils.js";
 
 // ── CIDR / IP math ─────────────────────────────────────────────────────────
 
@@ -145,7 +147,8 @@ export interface VmSecretDefinition {
 export interface CreateVmHttpHooksOptions {
   arc: string;
   blockedCidrs: string[];
-  artifactsUrl?: string;
+  /** tools.artifacts: requests to its host are answered from `path`, never from the network. */
+  artifacts?: { url: string; path: string };
   autoApproveRegexes?: RegExp[];
   secrets?: Record<string, VmSecretDefinition>;
   logger?: Logger;
@@ -169,7 +172,17 @@ const networkBoundary = new NetworkBoundaryService();
 export async function createVmHttpHooks(opts: CreateVmHttpHooksOptions): Promise<VmHttpHooksResult> {
   const { createHttpHooks } = await import("@earendil-works/gondolin");
 
-  const artifactHostname = resolveArtifactHostname(opts.artifactsUrl, opts.logger);
+  const isRequestAllowed = async (url: string) =>
+    await networkBoundary.isRequestAllowed(
+      {
+        arc: opts.arc,
+        autoApproveRegexes: opts.autoApproveRegexes,
+      },
+      url,
+    );
+  // Canonical form (lowercase host, no default port), as gondolin's request URLs are.
+  const artifacts = opts.artifacts && { ...opts.artifacts, url: new URL(opts.artifacts.url).href };
+  const artifactsHostname = artifacts ? new URL(artifacts.url).hostname : undefined;
   const allowedHosts = opts.secrets && Object.keys(opts.secrets).length > 0
     // Without this, Gondolin derives the global host allowlist from secret.hosts,
     // which would accidentally block unrelated outbound HTTP whenever any
@@ -181,19 +194,23 @@ export async function createVmHttpHooks(opts: CreateVmHttpHooksOptions): Promise
     allowedHosts,
     secrets: opts.secrets,
     blockInternalRanges: false,
-    isRequestAllowed: async (request) =>
-      await networkBoundary.isRequestAllowed(
-        {
-          arc: opts.arc,
-          autoApproveRegexes: opts.autoApproveRegexes,
-        },
-        request.url,
-      ),
+    // Gondolin runs this before any policy, DNS or IP check, for plain HTTP and
+    // WebSocket upgrades alike. The artifacts host often resolves to loopback
+    // (m.or.cz -> 127.0.1.1), where anything else it serves to local clients only
+    // (e.g. Apache's `Require local` /server-status) must stay out of reach; it
+    // also gets no exemption from the internal-range block below.
+    onRequest: artifacts && artifactsHostname !== undefined
+      ? async (request) => {
+        if (new URL(request.url).hostname !== artifactsHostname) return undefined;
+        if (!(await isRequestAllowed(request.url))) {
+          return new Response("Forbidden", { status: 403, statusText: "Forbidden" });
+        }
+        return await serveLocalArtifact(request, artifacts);
+      }
+      : undefined,
+    isRequestAllowed: async (request) => await isRequestAllowed(request.url),
     isIpAllowed: (info) => {
-      const isArtifact =
-        artifactHostname !== undefined && info.hostname.toLowerCase() === artifactHostname;
-
-      if (!isArtifact && isInternalHttpBlockedIp(info.ip)) {
+      if (isInternalHttpBlockedIp(info.ip)) {
         return false;
       }
 
@@ -479,15 +496,44 @@ function getFetchInputUrl(input: VmNetworkFetchInput): string {
   return (input as { url: string }).url;
 }
 
-function resolveArtifactHostname(artifactsUrl: string | undefined, logger?: Logger): string | undefined {
-  if (!artifactsUrl) return undefined;
+async function serveLocalArtifact(request: Request, artifacts: { url: string; path: string }): Promise<Response> {
   try {
-    return new URL(artifactsUrl).hostname.toLowerCase();
-  } catch (err) {
-    logger?.warn(
-      `Ignoring invalid tools.artifacts.url for Gondolin HTTP allowlist: ${artifactsUrl}`,
-      String(err),
-    );
-    return undefined;
+    const filePath = resolveLocalArtifactFilePath(request.url, artifacts.url, artifacts.path);
+    if (!filePath) {
+      return new Response("Not Found", { status: 404, statusText: "Not Found" });
+    }
+
+    const method = request.method.toUpperCase();
+    if (method !== "GET" && method !== "HEAD") {
+      return new Response(`Method ${method} Not Allowed`, {
+        status: 405,
+        statusText: "Method Not Allowed",
+      });
+    }
+
+    const data = await readFile(filePath);
+    return new Response(method === "HEAD" ? null : data, {
+      status: 200,
+      statusText: "OK",
+      headers: {
+        "content-length": String(data.length),
+        "content-type": "application/octet-stream",
+      },
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message === "Path traversal detected") {
+      return new Response("Forbidden", { status: 403, statusText: "Forbidden" });
+    }
+
+    const code = typeof (error as { code?: unknown })?.code === "string"
+      ? (error as { code: string }).code
+      : undefined;
+    if (code === "EACCES" || code === "EPERM") {
+      return new Response("Forbidden", { status: 403, statusText: "Forbidden" });
+    }
+    if (code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR") {
+      return new Response("Not Found", { status: 404, statusText: "Not Found" });
+    }
+    throw error;
   }
 }
