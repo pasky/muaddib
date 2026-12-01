@@ -1476,7 +1476,8 @@ describe("RoomMessageHandler", () => {
     const muaddibHome = await mkdtemp(join(tmpdir(), "muaddib-setkey-"));
 
     try {
-      const incoming = makeMessage("!setkey openrouter sk-or-v1-secret", { isDirect: true, isPrivate: true });
+      // Irregular whitespace: redaction must not depend on parsePrefix's single-space re-join.
+      const incoming = makeMessage("!setkey openrouter \t sk-or-v1-secret", { isDirect: true, isPrivate: true });
       const sent: string[] = [];
 
       const handler = createHandler({

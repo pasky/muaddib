@@ -413,8 +413,13 @@ export class RoomMessageHandler {
       return message;
     }
 
-    const sanitizedQuery = `${parsedArgs.provider} [redacted]`;
-    const sanitizedContent = message.content.replace(parsed.queryText.trim(), sanitizedQuery);
+    // parsePrefix joins tokens with single spaces, so queryText may not occur
+    // verbatim in content (double spaces, tabs, newlines) - redact everything
+    // after the provider token instead, and fail closed if that doesn't match.
+    const keepPrefix = message.content.match(/^([\s\S]*?!setkey\s+\S+)\s/);
+    const sanitizedContent = keepPrefix
+      ? `${keepPrefix[1]} [redacted]`
+      : `!setkey ${parsedArgs.provider} [redacted]`;
     const sanitizedOriginalContent = message.originalContent
       ? replaceMentionedContent(message, sanitizedContent)
       : undefined;
