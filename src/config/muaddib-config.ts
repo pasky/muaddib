@@ -302,6 +302,8 @@ export interface RoomConfig {
   proactive?: ProactiveRoomConfig;
   promptVars?: Record<string, string>;
   varlink?: { socketPath?: string };
+  /** IRC: relay bridge nicks whose "<nick> text" lines are attributed to the inner nick (case-insensitive). */
+  bridgeNicks?: string[];
   botName?: string;
   workspaces?: Record<string, SlackWorkspaceConfig>;
   replyStartThread?: { channel?: boolean; dm?: boolean };

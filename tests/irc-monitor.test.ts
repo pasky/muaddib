@@ -249,6 +249,13 @@ describe("IrcRoomMonitor", () => {
       expectedContent: "hello",
     },
     {
+      desc: "does not let an unlisted nick containing 'bot' speak as another nick",
+      nick: "notabot",
+      message: "<@otis> muaddib: hello",
+      expectedNick: "notabot",
+      expectedContent: "hello",
+    },
+    {
       desc: "extracts bridge nick from <nick> prefix",
       nick: "mybot",
       message: "<@otis> muaddib: hello",
@@ -275,6 +282,7 @@ describe("IrcRoomMonitor", () => {
         varlink: {
           socketPath: "/tmp/varlink.sock",
         },
+        bridgeNicks: ["mybot", "HPRMBridge"],
       },
       history,
       commandHandler: {

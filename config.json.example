@@ -242,6 +242,7 @@
       "varlink": {
         "socketPath": "~/.irssi/varlink.sock"
       },
+      "bridgeNicks": ["hprmbridge"],
       "promptVars": {
         "output": " No markdown."
       },

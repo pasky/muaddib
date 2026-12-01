@@ -231,7 +231,8 @@ export class IrcRoomMonitor {
       return;
     }
 
-    const [normalizedNick, normalizedMessage] = normalizeSenderAndMessage(nick, message);
+    const bridgeNicks = this.options.roomConfig.bridgeNicks ?? [];
+    const [normalizedNick, normalizedMessage] = normalizeSenderAndMessage(nick, message, bridgeNicks);
     if (normalizedNick !== nick) {
       this.logger.debug("Normalized bridged IRC sender", `from=${nick}`, `to=${normalizedNick}`);
     }
@@ -366,9 +367,10 @@ function inputMatchForMynick(mynick: string, message: string): RegExpMatchArray 
   return message.match(pattern);
 }
 
-function normalizeSenderAndMessage(nick: string, message: string): [string, string] {
+/** Re-attribute a relay bridge's "<nick> text" line to the inner nick; only listed bridges may do so. */
+function normalizeSenderAndMessage(nick: string, message: string, bridgeNicks: string[]): [string, string] {
   const lowered = nick.toLowerCase();
-  if (!lowered.includes("bot") && !lowered.includes("bridge")) {
+  if (!bridgeNicks.some((bridgeNick) => bridgeNick.toLowerCase() === lowered)) {
     return [nick, message];
   }
 
