@@ -5,7 +5,7 @@
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -1315,6 +1315,31 @@ describe("gondolin — MEMORY.md in systemPromptSuffix", () => {
       nick: "../../../secret-arc/workspace/MEMORY",
     });
     expect(systemPromptRunContext).not.toContain("SECRET MEMORY");
+  });
+
+  // The VM can plant symlinks to any host path in its workspace; host-side reads and
+  // writes there must not follow them out (e.g. MEMORY.md -> ~/.muaddib/auth.json).
+  it("does not follow sandbox-planted symlinks out of the workspace", () => {
+    const outside = mkdtempSync(join(tmpdir(), "muaddib-host-secret-"));
+    writeFileSync(join(outside, "auth.json"), "HOST SECRET");
+    writeFileSync(join(outside, "victim"), "untouched");
+    const arc = "symlink-arc";
+    const workspacePath = getArcWorkspacePath(arc);
+    rmSync(workspacePath, { recursive: true, force: true });
+    mkdirSync(workspacePath, { recursive: true });
+    symlinkSync(join(outside, "auth.json"), join(workspacePath, "MEMORY.md"));
+    symlinkSync(outside, join(workspacePath, "users"));
+    writeFileSync(join(outside, "alice.md"), "HOST SECRET");
+    symlinkSync(join(outside, "victim"), join(workspacePath, ".arc-name"));
+    symlinkSync(outside, join(workspacePath, ".sessions"));
+
+    const { systemPromptSuffix, systemPromptRunContext } = createGondolinTools({ arc, config: gondolinConfig, nick: "alice" });
+
+    expect(`${systemPromptSuffix}${systemPromptRunContext}`).not.toContain("HOST SECRET");
+    expect(readFileSync(join(outside, "victim"), "utf8")).toBe("untouched");
+    expect(readFileSync(join(workspacePath, ".arc-name"), "utf8")).toBe(arc);
+    expect(readdirSync(outside).sort()).toEqual(["alice.md", "auth.json", "victim"]);
+    rmSync(outside, { recursive: true, force: true });
   });
 
   it("omits <user-memory> tag when skipMemory is true", () => {

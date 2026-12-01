@@ -6,8 +6,11 @@
  * VFS mount table handed to Gondolin's VM constructor.
  */
 
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  closeSync, constants, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, readlinkSync,
+  realpathSync, unlinkSync, writeSync,
+} from "node:fs";
+import { join, sep } from "node:path";
 
 import type { VirtualProvider } from "@earendil-works/gondolin";
 
@@ -54,13 +57,7 @@ export function getArcEventsDir(arc: string): string {
  * Returns the file content, or `""` if the file is absent or unreadable.
  */
 export function loadArcMemoryFile(arc: string): string {
-  const memoryPath = join(getArcWorkspacePath(arc), "MEMORY.md");
-  if (!existsSync(memoryPath)) return "";
-  try {
-    return readFileSync(memoryPath, "utf8");
-  } catch {
-    return "";
-  }
+  return readContainedFile(getArcWorkspacePath(arc), "MEMORY.md") ?? "";
 }
 
 /**
@@ -70,12 +67,64 @@ export function loadArcMemoryFile(arc: string): string {
 export function loadArcUserMemoryFile(arc: string, nick: string): string {
   // Discord/Slack display names may contain "/", which must not path out of users/.
   if (nick.includes("/")) return "";
-  const userMemoryPath = join(getArcWorkspacePath(arc), "users", `${nick}.md`);
-  if (!existsSync(userMemoryPath)) return "";
+  return readContainedFile(getArcWorkspacePath(arc), join("users", `${nick}.md`)) ?? "";
+}
+
+// ── Host-side access to VM-writable trees ──────────────────────────────────
+//
+// The sandbox can create symlinks to any host path in its workspace and /events (e.g. a
+// venv's `python -> /usr/bin/python`), and this process runs with the operator's rights.
+// Host code reading or writing those trees must therefore never follow a link out of them,
+// or `ln -s ~/.muaddib/auth.json /workspace/MEMORY.md` puts every API key in the prompt.
+// Containment is checked on the opened descriptor, so swapping a link in afterwards is moot.
+
+const NO_FOLLOW = constants.O_NOFOLLOW | constants.O_NONBLOCK;
+
+function isOpenedWithin(fd: number, root: string): boolean {
+  const realRoot = realpathSync(root);
+  const opened = readlinkSync(`/proc/self/fd/${fd}`);
+  return fstatSync(fd).isFile() && (opened === realRoot || opened.startsWith(realRoot + sep));
+}
+
+/**
+ * Read `root/relativePath` as UTF-8 unless it is absent, not a regular file, a symlink,
+ * or (through a symlinked parent) outside `root`; then `null`.
+ */
+export function readContainedFile(root: string, relativePath: string): string | null {
+  let fd: number;
   try {
-    return readFileSync(userMemoryPath, "utf8");
+    fd = openSync(join(root, relativePath), constants.O_RDONLY | NO_FOLLOW);
   } catch {
-    return "";
+    return null;
+  }
+  try {
+    return isOpenedWithin(fd, root) ? readFileSync(fd, "utf8") : null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Replace the contents of `root/relativePath` without following a planted symlink: a link
+ * in its place is removed first. Throws if the target is not a regular file inside `root`.
+ */
+export function writeContainedFile(root: string, relativePath: string, data: string): void {
+  const path = join(root, relativePath);
+  const open = () => openSync(path, constants.O_WRONLY | constants.O_CREAT | NO_FOLLOW, 0o644);
+  let fd: number;
+  try {
+    fd = open();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ELOOP") throw error;
+    unlinkSync(path);
+    fd = open();
+  }
+  try {
+    if (!isOpenedWithin(fd, root)) throw new Error(`Refusing to write ${path}: not a regular file inside ${root}`);
+    ftruncateSync(fd);
+    writeSync(fd, data);
+  } finally {
+    closeSync(fd);
   }
 }
 

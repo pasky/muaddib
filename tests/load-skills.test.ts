@@ -11,9 +11,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { loadWorkspaceSkills, formatSkillsForVmPrompt } from "../src/agent/skills/load-skills.js";
 
 // Stub getArcWorkspacePath so we control the directory.
-vi.mock("../src/agent/gondolin/fs.js", () => ({
-  VM_SKILLS_BASE: "/skills",
-  VM_WORKSPACE_SKILLS_BASE: "/workspace/skills",
+vi.mock("../src/agent/gondolin/fs.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/agent/gondolin/fs.js")>()),
   getArcWorkspacePath: (arc: string) => join(tmpdir(), `load-skills-test-${process.pid}`, arc),
 }));
 

@@ -6,7 +6,7 @@
 
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { accessSync, constants as fsConstants, closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, constants as fsConstants, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
 
@@ -24,7 +24,7 @@ import type { GondolinConfig } from "../../config/muaddib-config.js";
 import type { Logger } from "../../app/logging.js";
 import type { ArcEventsWatcher } from "../../events/watcher.js";
 import { loadBundledSkills } from "../skills/load-skills.js";
-import { getArcWorkspacePath, getArcCheckpointPath, createVmMounts } from "./fs.js";
+import { getArcWorkspacePath, getArcCheckpointPath, createVmMounts, writeContainedFile } from "./fs.js";
 import { createVmHttpHooks, createVmSshEgress } from "./network.js";
 import { resolveGondolinEnv } from "./env.js";
 import { getMuaddibHome } from "../../config/paths.js";
@@ -898,7 +898,7 @@ export function createVmSession(opts: VmSessionOptions): VmSession {
   // owns a given workspace ID.
   const workspacePath = getArcWorkspacePath(arc);
   mkdirSync(workspacePath, { recursive: true });
-  writeFileSync(join(workspacePath, ".arc-name"), arc, "utf8");
+  writeContainedFile(workspacePath, ".arc-name", arc);
 
   // Register this session immediately so checkpointGondolinArc knows it is
   // active even before the VM has been started or any tool has been called.
@@ -908,7 +908,11 @@ export function createVmSession(opts: VmSessionOptions): VmSession {
   const sessionDir = `/workspace/.sessions/${sessionSlug}`;
   const sessionHostDir = join(workspacePath, ".sessions", sessionSlug);
   // Create the host-side directory eagerly so callers (e.g. SessionManager)
-  // can write the conversation record before the VM has even booted.
+  // can write the conversation record before the VM has even booted. The VM
+  // owns this tree: drop a symlink planted as .sessions rather than create
+  // session dirs wherever it points.
+  const sessionsHostDir = join(workspacePath, ".sessions");
+  if (lstatSync(sessionsHostDir, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(sessionsHostDir);
   mkdirSync(sessionHostDir, { recursive: true });
 
   let vmReady: Promise<VM> | null = null;

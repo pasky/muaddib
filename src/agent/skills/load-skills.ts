@@ -9,7 +9,7 @@
  */
 
 import { readFileSync, existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -19,7 +19,7 @@ import {
   type Skill,
 } from "@earendil-works/pi-coding-agent";
 
-import { getArcWorkspacePath, VM_SKILLS_BASE, VM_WORKSPACE_SKILLS_BASE } from "../gondolin/fs.js";
+import { getArcWorkspacePath, readContainedFile, VM_SKILLS_BASE, VM_WORKSPACE_SKILLS_BASE } from "../gondolin/fs.js";
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -90,11 +90,15 @@ export function loadWorkspaceSkills(arc: string): WorkspaceSkillsResult {
   try {
     const { skills, diagnostics } = loadSkillsFromDir({ dir, source: "workspace" });
     return {
-      skills: skills.map((skill) => ({
-        ...skill,
-        content: readFileSync(skill.filePath, "utf-8"),
-        filePath: `${VM_WORKSPACE_SKILLS_BASE}/${skill.name}/SKILL.md`,
-      })),
+      // The sandbox writes this dir, so never follow its symlinks out of it.
+      skills: skills.flatMap((skill) => {
+        const content = readContainedFile(dir, relative(dir, skill.filePath));
+        return content === null ? [] : [{
+          ...skill,
+          content,
+          filePath: `${VM_WORKSPACE_SKILLS_BASE}/${skill.name}/SKILL.md`,
+        }];
+      }),
       // Rewrite host paths to VM paths so the agent knows where to look.
       diagnostics: diagnostics.map((d) => ({
         ...d,

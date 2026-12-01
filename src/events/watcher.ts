@@ -10,14 +10,14 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { readFileSync, writeFileSync, readdirSync, unlinkSync, existsSync } from "node:fs";
+import { readdirSync, unlinkSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { Cron } from "croner";
 
 import type { Logger } from "../app/logging.js";
 import { getMuaddibHome } from "../config/paths.js";
-import { getArcEventsDir } from "../agent/gondolin/fs.js";
+import { getArcEventsDir, readContainedFile, writeContainedFile } from "../agent/gondolin/fs.js";
 import type { RoomGateway } from "../rooms/room-gateway.js";
 import { getCurrentThreadId } from "./thread-context.js";
 
@@ -103,6 +103,13 @@ function cancelJob(job: ScheduledJob): void {
 
 export { getArcEventsDir };
 
+/** An /events file's text; the sandbox writes that dir, so a symlink or non-file is refused. */
+function readEventFile(eventsDir: string, filename: string): string {
+  const raw = readContainedFile(eventsDir, filename);
+  if (raw === null) throw new Error(`${filename} is not a regular file`);
+  return raw;
+}
+
 export class ArcEventsWatcher {
   /** Map from `${arc}/${filename}` to its scheduled job. */
   private readonly jobs = new Map<string, ScheduledJob>();
@@ -137,8 +144,7 @@ export class ArcEventsWatcher {
     const filePath = join(eventsDir, filename);
     let event: ParsedEvent;
     try {
-      const raw = readFileSync(filePath, "utf8");
-      event = parseEventFile(raw, filename);
+      event = parseEventFile(readEventFile(eventsDir, filename), filename);
     } catch (err) {
       this.logger?.warn(`Events: failed to parse ${filePath} (you must read the skill!)`, String(err));
       // Re-throw so the error propagates back through NotifyingProvider
@@ -153,7 +159,7 @@ export class ArcEventsWatcher {
       const contextThreadId = getCurrentThreadId();
       if (contextThreadId) {
         event.threadId = contextThreadId;
-        writeFileSync(filePath, JSON.stringify(event, null, 2), "utf8");
+        writeContainedFile(eventsDir, filename, JSON.stringify(event, null, 2));
       }
     }
 
@@ -187,8 +193,7 @@ export class ArcEventsWatcher {
     for (const filename of files) {
       const filePath = join(eventsDir, filename);
       try {
-        const raw = readFileSync(filePath, "utf8");
-        const event = parseEventFile(raw, filename);
+        const event = parseEventFile(readEventFile(eventsDir, filename), filename);
 
         if (event.type === "one-shot") {
           const at = new Date(event.at).getTime();
@@ -268,14 +273,8 @@ export class ArcEventsWatcher {
     }
 
     for (const arc of arcDirs) {
-      const heartbeatPath = join(arcsDir, arc, "workspace", "HEARTBEAT.md");
-      let content: string;
-      try {
-        if (!existsSync(heartbeatPath)) continue;
-        content = readFileSync(heartbeatPath, "utf8");
-      } catch {
-        continue;
-      }
+      const content = readContainedFile(join(arcsDir, arc, "workspace"), "HEARTBEAT.md");
+      if (content === null) continue;
 
       if (isHeartbeatContentEmpty(content)) continue;
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -465,6 +465,12 @@ describe("ArcEventsWatcher", () => {
     expect(() => watcher.onFileWritten(arc, "bad.json")).toThrow();
     expect(gateway.injected.length).toBe(0);
 
+    // The sandbox writes /events: a symlink out of it is refused even to a valid event.
+    const outside = join(muaddibHome, "outside.json");
+    writeFileSync(outside, JSON.stringify({ type: "one-shot", at: new Date(Date.now() + 60_000).toISOString(), text: "x" }));
+    symlinkSync(outside, join(eventsDir, "link.json"));
+    expect(() => watcher.onFileWritten(arc, "link.json")).toThrow(/not a regular file/);
+
     watcher.stop();
   });
 
@@ -580,9 +586,14 @@ describe("ArcEventsWatcher heartbeat", () => {
       minPeriodMs: 1000,
     });
 
-    // Create arc without HEARTBEAT.md
+    // Create arc without HEARTBEAT.md, and one whose HEARTBEAT.md is a symlink out of the
+    // sandbox-written workspace (it must not be read, let alone sent to the model).
     const workspaceDir = join(muaddibHome, "arcs", "test-arc", "workspace");
     mkdirSync(workspaceDir, { recursive: true });
+    const linkedWorkspace = join(muaddibHome, "arcs", "linked-arc", "workspace");
+    mkdirSync(linkedWorkspace, { recursive: true });
+    writeFileSync(join(muaddibHome, "secret.md"), "HOST SECRET");
+    symlinkSync(join(muaddibHome, "secret.md"), join(linkedWorkspace, "HEARTBEAT.md"));
 
     watcher.start();
     vi.advanceTimersByTime(5000);
