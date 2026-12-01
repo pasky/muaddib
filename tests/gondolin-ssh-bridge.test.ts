@@ -6,8 +6,9 @@
  * our patch or a fixed upstream release. They fail against unpatched gondolin 0.14.0.
  */
 
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
+import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -38,7 +39,7 @@ function flood(stream: { write(chunk: Buffer): unknown }): void {
  * Run Gondolin's real exec bridge between two real ssh2 endpoints:
  * guest client → proxy server → bridgeSshExecChannel → upstream server.
  */
-async function startSshBridge(onUpstreamExec: (upstreamChannel: any) => void) {
+async function startSshBridge(onUpstreamExec: (upstreamChannel: any) => void, options: { upstreamPort?: number } = {}) {
   const gondolinPackageJson = createRequire(import.meta.url).resolve("@earendil-works/gondolin/package.json");
   const ssh2 = createRequire(gondolinPackageJson)("ssh2");
   const { bridgeSshExecChannel } = await import(
@@ -69,7 +70,7 @@ async function startSshBridge(onUpstreamExec: (upstreamChannel: any) => void) {
   };
 
   try {
-    const upstreamPort = await listenForExec(onUpstreamExec);
+    const upstreamPort = options.upstreamPort ?? await listenForExec(onUpstreamExec);
     /** Upstream connections the bridge currently holds open. */
     const upstreamConnections = new Set<unknown>();
     const backend = {
@@ -96,6 +97,7 @@ async function startSshBridge(onUpstreamExec: (upstreamChannel: any) => void) {
     };
 
     let consumedFromGuest = 0;
+    let bridgeError: unknown = null;
     let resolveProxyChannel!: (channel: any) => void;
     const proxyChannelReady = new Promise<any>((resolveChannel) => { resolveProxyChannel = resolveChannel; });
     const proxyPort = await listenForExec((proxyChannel, command) => {
@@ -107,7 +109,7 @@ async function startSshBridge(onUpstreamExec: (upstreamChannel: any) => void) {
         return emit(event, ...args);
       };
       resolveProxyChannel(proxyChannel);
-      void bridgeSshExecChannel({
+      bridgeSshExecChannel({
         backend,
         key: "flow",
         session,
@@ -115,6 +117,10 @@ async function startSshBridge(onUpstreamExec: (upstreamChannel: any) => void) {
         guestChannel: proxyChannel,
         command,
         guestUsername: "guest",
+      }).catch((error: unknown) => {
+        // Gondolin's caller reports this on the guest channel and closes it.
+        bridgeError = error;
+        proxyChannel.close();
       });
     });
 
@@ -135,12 +141,48 @@ async function startSshBridge(onUpstreamExec: (upstreamChannel: any) => void) {
       /** Bytes of guest stdin the bridge has taken off the proxy channel so far. */
       consumedFromGuest: () => consumedFromGuest,
       upstreamConnections,
+      /** Why the bridge gave up, if it did. */
+      bridgeError: () => bridgeError,
       close,
     };
   } catch (error) {
     close();
     throw error;
   }
+}
+
+/**
+ * An sshd that only offers a key exchange ssh2 lacks (as OpenSSH 10 configured for
+ * post-quantum KEX only does), then resets the connection.
+ */
+async function startPqOnlySshd(): Promise<{ port: number; close: () => void }> {
+  const nameList = (names: string) => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(Buffer.byteLength(names));
+    return Buffer.concat([length, Buffer.from(names)]);
+  };
+  const kexInit = Buffer.concat([
+    Buffer.from([20]), randomBytes(16),
+    ...["mlkem768x25519-sha256", "ssh-ed25519", "aes128-ctr", "aes128-ctr", "hmac-sha2-256", "hmac-sha2-256",
+      "none", "none", "", ""].map(nameList),
+    Buffer.from([0, 0, 0, 0, 0]),
+  ]);
+  let padding = 8 - ((5 + kexInit.length) % 8);
+  if (padding < 4) padding += 8;
+  const packet = Buffer.alloc(5 + kexInit.length + padding);
+  packet.writeUInt32BE(1 + kexInit.length + padding);
+  packet[4] = padding;
+  kexInit.copy(packet, 5);
+
+  const server = createServer((socket) => {
+    socket.on("error", () => {});
+    socket.write("SSH-2.0-OpenSSH_10.0\r\n");
+    socket.write(packet);
+    // Reset while the client is still processing that offer, so it sees both failures.
+    setTimeout(() => socket.resetAndDestroy(), 0);
+  });
+  await new Promise<void>((resolveListening) => server.listen(0, "127.0.0.1", resolveListening));
+  return { port: (server.address() as { port: number }).port, close: () => server.close() };
 }
 
 /** Collect everything the guest receives until its channel closes. */
@@ -175,6 +217,22 @@ describe("gondolin — ssh exec bridge", () => {
       expect((await outcome).stdout.toString()).toBe("wiki page body\n");
     } finally {
       bridge.close();
+    }
+  });
+
+  // ssh2 reports such a failure twice (its own handshake error, then the reset) while the
+  // bridge listened for one: the second was an unhandled "error" that killed the host process.
+  it("fails the exec, not the host process, when the upstream handshake fails", async () => {
+    const sshd = await startPqOnlySshd();
+    const bridge = await startSshBridge(() => {}, { upstreamPort: sshd.port });
+    try {
+      await guestOutcome(bridge.guestChannel);
+      // Let the reset land after the handshake failure has been reported.
+      await new Promise((resolveLater) => setTimeout(resolveLater, 300));
+      expect(String(bridge.bridgeError())).toMatch(/key exchange|handshake/i);
+    } finally {
+      bridge.close();
+      sshd.close();
     }
   });
 

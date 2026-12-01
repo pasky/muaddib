@@ -159,6 +159,23 @@ const patches = [
     });
 `,
   },
+  // Gondolin 0.14.0 listens for the upstream ssh2 client's "error" only with a once() handler
+  // while connecting, but ssh2 can report one failure as several errors: an sshd offering no
+  // key exchange ssh2 supports (OpenSSH set to post-quantum KEX only) yields "Handshake failed"
+  // and then the peer's ECONNRESET. That second, unhandled "error" crashed the whole daemon.
+  // Remove once upstream keeps a persistent listener; the "upstream handshake fails" test in
+  // tests/gondolin-ssh-bridge.test.ts guards it either way.
+  {
+    name: "gondolin ssh upstream error listener",
+    path: new URL("./dist/src/qemu/ssh.js", import.meta.resolve("@earendil-works/gondolin/package.json")),
+    before: `    upstream.once("close", removeUpstream);
+`,
+    after: `    upstream.once("close", removeUpstream);
+    // [muaddib patch, see scripts/patch-deps.mjs]
+    // The connect step takes the first error; later ones need a listener too. Teardown is on "close".
+    upstream.on("error", () => {});
+`,
+  },
 ];
 
 for (const { name, path, before, after } of patches) {
