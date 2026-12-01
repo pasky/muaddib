@@ -1095,6 +1095,36 @@ describe("gondolin — artifact URL fetch interception", () => {
     expect(r.status).toBe(404);
   });
 
+  it("never sends other URLs on the artifacts host upstream", async () => {
+    // The artifacts host is exempt from the internal-IP block so its files resolve
+    // even on loopback; anything else it serves (e.g. Apache's `Require local`
+    // /server-status) must not become reachable through that exemption.
+    const fakeVm = makeFakeVm();
+    await registerFakeVm(fakeVm);
+
+    const upstreamFetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("leak", { status: 200 }));
+
+    const { tools } = createGondolinTools({
+      arc: "artifact-host-only-arc",
+      config: gondolinConfig,
+      toolsConfig: { artifacts: { path: "/tmp/artifacts", url: "https://art.example.com/files" } },
+    });
+
+    const bashTool = tools.find((t) => t.name === "bash")!;
+    await bashTool.execute("id", { command: "echo hi" }, new AbortController().signal, () => {});
+
+    const gondolin = await import("@earendil-works/gondolin");
+    // @ts-expect-error test-only
+    const opts = gondolin.__lastVmOptions.value as { fetch?: typeof fetch };
+
+    for (const url of ["https://art.example.com/server-status", "https://ART.example.com:443/files/", "http://art.example.com/x"]) {
+      const r = await opts.fetch!(url);
+      expect(r.status, url).toBe(404);
+    }
+    expect(upstreamFetch).not.toHaveBeenCalled();
+    upstreamFetch.mockRestore();
+  });
+
   it("falls back to upstream fetch for non-artifact URLs", async () => {
     const fakeVm = makeFakeVm();
     await registerFakeVm(fakeVm);

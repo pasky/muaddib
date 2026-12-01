@@ -312,6 +312,7 @@ function createVmFetch(
   artifactsUrl: string | undefined,
   upstreamFetch: HttpFetch,
 ): HttpFetch {
+  const artifactsHostname = artifactsUrl ? new URL(artifactsUrl).hostname : undefined;
   return async (input, init) => {
     const url = typeof input === "string"
       ? input
@@ -322,6 +323,12 @@ function createVmFetch(
     try {
       const filePath = resolveLocalArtifactFilePath(url, artifactsUrl, artifactsPath);
       if (!filePath) {
+        // The artifacts host bypasses the internal-IP block (createVmHttpHooks) so
+        // its files resolve even on loopback; never let that route reach anything
+        // else it serves (e.g. Apache's `Require local` /server-status).
+        if (artifactsHostname !== undefined && new URL(url).hostname === artifactsHostname) {
+          return new Response("Not Found", { status: 404, statusText: "Not Found" }) as any;
+        }
         return upstreamFetch(input, init);
       }
 
