@@ -36,7 +36,8 @@ export function createModeClassifier(
         commandConfig.modeClassifier.prompt ??
         `Analyze the latest message and pick exactly one label: ${labels.join(", ")}. Message: {message}`;
 
-      const prompt = classifierPrompt.replace("{message}", currentMessage);
+      // Function replacer: a string replacement would expand $&, $` and $' found in user text.
+      const prompt = classifierPrompt.replace("{message}", () => currentMessage);
 
       const response = await adapter.completeSimple(
         commandConfig.modeClassifier.model,
@@ -90,6 +91,8 @@ function extractCurrentMessage(message: Message): string {
   const text = messageText(message);
   // Strip <meta>...</meta> annotations before extracting the IRC nick payload.
   const cleaned = text.replace(/\n?<meta>.*?<\/meta>/gs, "");
-  const match = cleaned.match(/<[^>]+>\s*(.*)$/);
+  // Anchor on the leading "[ts] <nick>" tag and keep all following lines; an unanchored
+  // single-line match would latch onto a later "<tag>" in a multiline message and drop the rest.
+  const match = cleaned.match(/^[^<\n]*<[^>\n]+>\s*([\s\S]*)$/);
   return match ? match[1].trim() : cleaned;
 }

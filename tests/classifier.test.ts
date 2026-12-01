@@ -152,6 +152,14 @@ describe("createModeClassifier", () => {
 
     expect(seenSystemPrompt).toContain("Classify: tell joke");
     expect(seenSystemPrompt).toContain("exactly one classifier label token");
+
+    // Multiline: a later <tag> must not be mistaken for the nick prefix.
+    await classifier([userMsg("[22:37] <pasky> please analyze deeply\nsee the <div> tag here")]);
+    expect(seenSystemPrompt).toContain("Classify: please analyze deeply\nsee the <div> tag here");
+
+    // User text is substituted literally, not as a replacement pattern.
+    await classifier([userMsg("<nick> costs $& and $' here")]);
+    expect(seenSystemPrompt).toContain("Classify: costs $& and $' here");
   });
 
   it("logs warning when classifier response does not contain any known labels", async () => {
