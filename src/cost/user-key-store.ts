@@ -1,19 +1,40 @@
+import { existsSync, readdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 
 import { loadCredentialsFile, saveCredentialsFile } from "../auth/auth-store.js";
 import { buildArc, type RoomMessage } from "../rooms/message.js";
+import { normalizeName } from "../utils/index.js";
 
 export interface ParsedSetKeyArgs {
   provider: string;
   key: string | null;
 }
 
+type UserIdentity = Pick<RoomMessage, "serverTag" | "nick" | "userId">;
+
 /**
- * Per-user arc for BYOK keys, budgets and cost ledgers. Keyed on the platform user ID where
- * there is one: Discord/Slack display names are user-chosen and non-unique.
+ * Per-user arc for BYOK keys, budgets and cost ledgers. Where there is a platform user ID
+ * (Discord/Slack, whose display names are user-chosen and non-unique) it is named
+ * `<displayName>_<id>` like DM arcs, but owned by the ID: see adoptRenamedUserArc.
  */
-export function buildUserArc(message: Pick<RoomMessage, "serverTag" | "nick" | "userId">): string {
-  return buildArc(message.serverTag, message.userId ?? message.nick);
+export function buildUserArc(message: UserIdentity): string {
+  return buildArc(message.serverTag, message.userId ? `${normalizeName(message.nick)}_${message.userId}` : message.nick);
+}
+
+/**
+ * After a display-name change, move the user's existing per-user dir (found by its `_<id>`
+ * suffix; IDs contain no "_") to the new name, so renaming neither loses saved keys nor
+ * resets the free-tier budget.
+ */
+export function adoptRenamedUserArc(muaddibHome: string, message: UserIdentity): void {
+  if (!message.userId) return;
+  const usersDir = join(muaddibHome, "users");
+  const userArc = buildUserArc(message);
+  if (!existsSync(usersDir) || existsSync(join(usersDir, userArc))) return;
+  const serverPrefix = buildArc(message.serverTag, "");
+  const previous = readdirSync(usersDir)
+    .find((name) => name.startsWith(serverPrefix) && name.endsWith(`_${message.userId}`));
+  if (previous) renameSync(join(usersDir, previous), join(usersDir, userArc));
 }
 
 export function parseSetKeyArgs(queryText: string): ParsedSetKeyArgs | null {

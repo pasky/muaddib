@@ -28,7 +28,7 @@ import type {
   NetworkAccessApprovalResult,
 } from "../../agent/network-boundary.js";
 import { formatUtcTime } from "../../utils/index.js";
-import { parseSetKeyArgs } from "../../cost/user-key-store.js";
+import { adoptRenamedUserArc, parseSetKeyArgs } from "../../cost/user-key-store.js";
 import { UserCostLedger } from "../../cost/user-cost-ledger.js";
 
 // Re-export types that external consumers depend on
@@ -106,6 +106,7 @@ export class RoomMessageHandler {
   private readonly history: ChatHistoryStore;
   private readonly logger: CommandExecutorLogger;
   private readonly overrideNetworkAccessApprover?: NetworkAccessApprover;
+  private readonly muaddibHome: string;
 
   /** Active steering functions keyed by session key, with the session's resolved mode. */
   private readonly activeSteers = new Map<string, { steer: (message: RoomMessage) => void; modeKey: string | null; onSteered?: () => void }>();
@@ -121,6 +122,7 @@ export class RoomMessageHandler {
     this.history = runtime.history;
     this.logger = runtime.logger.getLogger(`muaddib.rooms.command.${roomName}`);
     this.overrideNetworkAccessApprover = runtime.networkAccessApprover;
+    this.muaddibHome = runtime.muaddibHome;
 
     // Proactive interjection setup
     const roomConfig = runtime.config.getRoomConfig(roomName);
@@ -187,6 +189,7 @@ export class RoomMessageHandler {
     markRouted: () => void,
   ): Promise<void> {
     message = this.sanitizeSensitiveCommandMessage(message);
+    adoptRenamedUserArc(this.muaddibHome, message);
     const sendResponse: SendResponse = options?.sendResponse ?? (async () => {});
     if (await this.tryHandleApprovalCommand(message, sendResponse)) {
       return;

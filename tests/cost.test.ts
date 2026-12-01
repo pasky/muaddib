@@ -19,7 +19,7 @@ import { LLM_CALL_TYPE, isLlmCallType } from "../src/cost/llm-call-type.js";
 import { UserCostLedger } from "../src/cost/user-cost-ledger.js";
 import { AuthStore } from "../src/auth/auth-store.js";
 
-import { UserKeyStore } from "../src/cost/user-key-store.js";
+import { adoptRenamedUserArc, buildUserArc, UserKeyStore } from "../src/cost/user-key-store.js";
 import { UserPolicyStore } from "../src/cost/user-policy-store.js";
 import { buildArc } from "../src/rooms/message.js";
 
@@ -594,6 +594,27 @@ describe("shouldEmitQuotaWarning", () => {
 });
 
 describe("UserKeyStore", () => {
+  it("keeps a Discord/Slack user's dir legible and follows it through display-name changes", () => {
+    const muaddibHome = makeTempHome();
+    try {
+      const before = { serverTag: "discord:_DM", nick: "Old Name", userId: "123" };
+      expect(buildUserArc(before)).toBe("discord:_DM#Old_Name_123");
+      const keyStore = new UserKeyStore(muaddibHome);
+      keyStore.setOpenRouterKey(buildUserArc(before), "sk-or-saved");
+
+      const after = { ...before, nick: "New" };
+      adoptRenamedUserArc(muaddibHome, after);
+      expect(keyStore.getOpenRouterKey(buildUserArc(after))).toBe("sk-or-saved");
+
+      // Someone else taking the old name gets a dir of their own, not the key.
+      const impostor = { ...before, userId: "999" };
+      adoptRenamedUserArc(muaddibHome, impostor);
+      expect(keyStore.getOpenRouterKey(buildUserArc(impostor))).toBeNull();
+    } finally {
+      rmSync(muaddibHome, { recursive: true, force: true });
+    }
+  });
+
   it("throws on corrupt auth.json", () => {
     const muaddibHome = makeTempHome();
     const userArc = buildArc("libera", "alice");
