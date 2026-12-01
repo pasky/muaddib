@@ -92,6 +92,32 @@ describe("ChatHistoryStore", () => {
     await store.close();
   });
 
+  it("inserts message text into contentTemplate literally, without $-pattern expansion", async () => {
+    const store = createTempHistoryStore(10);
+    await store.initialize();
+
+    const content = "replace() expands `$&`, `$'` and `$\u0060` in user text";
+    await store.addMessage(
+      {
+        serverTag: "libera",
+        channelName: "#test",
+        arc: "libera##test",
+        nick: "muaddib",
+        mynick: "muaddib",
+        content,
+      },
+      { contentTemplate: "[internal monologue] {message}" },
+    );
+
+    const context = await store.getContext(ARC, 10);
+    expect(context).toHaveLength(1);
+    const text = (context[0] as any).content[0].text as string;
+    expect(text).toContain(`[internal monologue] ${content}`);
+    expect(text).not.toContain("{message}");
+
+    await store.close();
+  });
+
   it("updates messages by platform id", async () => {
     const store = createTempHistoryStore(10);
     await store.initialize();

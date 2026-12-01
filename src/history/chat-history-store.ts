@@ -113,7 +113,9 @@ export class ChatHistoryStore {
     const isBotMessage = message.nick.toLowerCase() === message.mynick.toLowerCase();
     let rawText = isBotMessage ? message.content : (message.originalContent ?? message.content);
     if (options.contentTemplate) {
-      rawText = options.contentTemplate.replace("{message}", rawText);
+      // Function replacer, so "$&" etc. in the message are not expanded.
+      const body = rawText;
+      rawText = options.contentTemplate.replace("{message}", () => body);
     }
 
     const ts = new Date().toISOString();

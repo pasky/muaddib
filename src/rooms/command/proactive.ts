@@ -11,12 +11,13 @@ import type { Agent } from "@earendil-works/pi-agent-core";
 import type { Message } from "@earendil-works/pi-ai";
 import { PiAiModelAdapter } from "../../models/pi-ai-model-adapter.js";
 import { parseModelSpecList } from "../../models/model-spec.js";
-import { formatUtcTime, messageText } from "../../utils/index.js";
+import { formatUtcTime } from "../../utils/index.js";
 import { responseText } from "../../agent/message.js";
 import type { ProactiveRoomConfig } from "../../config/muaddib-config.js";
 import type { MuaddibRuntime } from "../../runtime.js";
 import { type CommandConfig, CommandResolver } from "./resolver.js";
 import { RateLimiter } from "./rate-limiter.js";
+import { extractCurrentMessage } from "./classifier.js";
 import type {
   CommandExecutor,
   CommandRateLimiter,
@@ -411,8 +412,8 @@ export async function evaluateProactiveInterjection(
 
   const currentMessage = extractCurrentMessage(context[context.length - 1]);
   const prompt = config.prompts.interject
-    .replace("{mynick}", options.mynick)
-    .replace("{message}", currentMessage);
+    .replace("{mynick}", () => options.mynick)
+    .replace("{message}", () => currentMessage);
   const validationModels = config.models.validation;
 
   try {
@@ -504,10 +505,4 @@ export async function evaluateProactiveInterjection(
     logger?.error("Error checking proactive interjection", error);
     return { shouldInterject: false, reason: `Error: ${String(error)}` };
   }
-}
-
-function extractCurrentMessage(message: Message): string {
-  const text = messageText(message);
-  const match = text.match(/<?\S+>\s*(.*)/);
-  return match ? match[1].trim() : text;
 }

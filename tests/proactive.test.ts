@@ -76,7 +76,7 @@ describe("evaluateProactiveInterjection", () => {
   it("proceeds with evaluation when last message is from a user", async () => {
     const context: Message[] = [
       assistantMsg("[14:28] <TestBot> previous response"),
-      userMsg("[14:30] <alice> how do I configure systemd?"),
+      userMsg("[14:30] <alice> how do I configure systemd?\nmy unit has <Type> $& set"),
     ];
 
     const mockResponse: AssistantMessage = {
@@ -91,8 +91,10 @@ describe("evaluateProactiveInterjection", () => {
 
     const result = await evaluateProactiveInterjection(baseConfig, context, options);
 
-    // Validation model should have been called.
-    expect(completeSimple).toHaveBeenCalled();
+    // Validation model should have been called, with the whole message substituted literally.
+    expect(completeSimple.mock.calls[0][1].systemPrompt).toBe(
+      "Evaluate: how do I configure systemd?\nmy unit has <Type> $& set",
+    );
     expect(result.shouldInterject).toBe(true);
   });
 });

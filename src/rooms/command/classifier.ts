@@ -87,7 +87,8 @@ export function createModeClassifier(
   };
 }
 
-function extractCurrentMessage(message: Message): string {
+/** The latest message's text without its "[ts] <nick>" prefix and <meta> annotations. */
+export function extractCurrentMessage(message: Message): string {
   const text = messageText(message);
   // Strip <meta>...</meta> annotations before extracting the IRC nick payload.
   const cleaned = text.replace(/\n?<meta>.*?<\/meta>/gs, "");
