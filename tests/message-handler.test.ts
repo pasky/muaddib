@@ -1471,6 +1471,39 @@ describe("RoomMessageHandler", () => {
     await history.close();
   });
 
+  it("refuses a user OpenRouter key shaped like an auth.json command or env template", async () => {
+    const history = createTempHistoryStore(40);
+    await history.initialize();
+    const muaddibHome = await mkdtemp(join(tmpdir(), "muaddib-setkey-"));
+
+    try {
+      const handler = createHandler({
+        roomConfig: roomConfig as any,
+        history,
+        muaddibHome,
+        classifyMode: async () => "EASY_SERIOUS",
+        runnerFactory: () => {
+          throw new Error("runner should not be called for !setkey");
+        },
+      });
+
+      for (const key of ["!touch /tmp/pwned", "$ANTHROPIC_API_KEY"]) {
+        const sent: string[] = [];
+        await handler.handleIncomingMessage(
+          makeMessage(`!setkey openrouter ${key}`, { isDirect: true, isPrivate: true }),
+          { sendResponse: async (text) => { sent.push(text); } },
+        );
+        expect(sent[0]).toContain("doesn't look like an OpenRouter API key");
+      }
+
+      const userArc = buildArc("libera", "alice");
+      await expect(readFile(join(muaddibHome, "users", userArc, "auth.json"), "utf-8")).rejects.toThrow(/ENOENT/);
+    } finally {
+      await rm(muaddibHome, { recursive: true, force: true });
+      await history.close();
+    }
+  });
+
   it("stores a user OpenRouter key without persisting the secret to chat history", async () => {
     const history = createTempHistoryStore(40);
     await history.initialize();

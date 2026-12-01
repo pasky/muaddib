@@ -13,6 +13,7 @@ import {
 import type { CostPolicyConfig } from "../../config/muaddib-config.js";
 import {
   buildUserArc,
+  isPlainApiKey,
   parseSetKeyArgs,
   type UserKeyStore,
 } from "../../cost/user-key-store.js";
@@ -51,6 +52,11 @@ export async function handleSetKeyCommand(
     : undefined;
   const key = secretKey ?? (args.key === "[redacted]" ? null : args.key);
   const userArc = buildUserArc(message);
+
+  if (key && !isPlainApiKey(key)) {
+    await deliver(`${message.nick}: that doesn't look like an OpenRouter API key (expected something like sk-or-v1-…); nothing saved.`);
+    return;
+  }
 
   if (key) {
     userKeyStore.setOpenRouterKey(userArc, key);

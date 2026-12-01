@@ -55,6 +55,15 @@ export function parseSetKeyArgs(queryText: string): ParsedSetKeyArgs | null {
   };
 }
 
+/**
+ * Users may only store plain key tokens: operator auth.json values starting with `!`
+ * run as shell commands and `$NAME` expands env vars (auth-store.ts), so a user key
+ * must never be able to take that shape, whichever store ends up reading it.
+ */
+export function isPlainApiKey(key: string): boolean {
+  return /^[A-Za-z0-9_-]+$/.test(key);
+}
+
 export class UserKeyStore {
   constructor(private readonly muaddibHome: string) {}
 
@@ -70,6 +79,9 @@ export class UserKeyStore {
   }
 
   setOpenRouterKey(userArc: string, key: string): void {
+    if (!isPlainApiKey(key)) {
+      throw new Error("User OpenRouter keys must be plain [A-Za-z0-9_-] tokens.");
+    }
     const data = this.load(userArc);
     data.openrouter = { type: "api_key", key };
     saveCredentialsFile(this.pathFor(userArc), data);
