@@ -1629,23 +1629,24 @@ describe("resolveVmMemoryMb", () => {
   });
 });
 
-describe("gondolin — vmMemoryMb passthrough to sandbox.memory", () => {
-  it("passes vmMemoryMb as sandbox.memory in QEMU syntax", async () => {
+describe("gondolin — vmMemoryMb/qemuPath passthrough to sandbox options", () => {
+  it("passes vmMemoryMb as sandbox.memory in QEMU syntax, and qemuPath as is", async () => {
     const fakeVm = makeFakeVm();
     await registerFakeVm(fakeVm);
 
-    const config = { ...gondolinConfig, vmMemoryMb: 2048 };
+    const config = { ...gondolinConfig, vmMemoryMb: 2048, qemuPath: "/opt/q/qemu-system-x86_64-seccomp" };
     const { tools } = createGondolinTools({ arc: "mem-arc", config });
     const bashTool = tools.find((t) => t.name === "bash")!;
     await bashTool.execute("id", { command: "echo hi" }, new AbortController().signal, () => {});
 
     const gondolin = await import("@earendil-works/gondolin");
     // @ts-expect-error test-only
-    const opts = gondolin.__lastVmOptions.value as { sandbox?: { memory?: string } };
+    const opts = gondolin.__lastVmOptions.value as { sandbox?: { memory?: string; qemuPath?: string } };
     expect(opts.sandbox?.memory).toBe("2048M");
+    expect(opts.sandbox?.qemuPath).toBe("/opt/q/qemu-system-x86_64-seccomp");
   });
 
-  it("omits sandbox.memory when vmMemoryMb is not set", async () => {
+  it("omits sandbox.memory and qemuPath when not set", async () => {
     const fakeVm = makeFakeVm();
     await registerFakeVm(fakeVm);
 
@@ -1655,7 +1656,8 @@ describe("gondolin — vmMemoryMb passthrough to sandbox.memory", () => {
 
     const gondolin = await import("@earendil-works/gondolin");
     // @ts-expect-error test-only
-    const opts = gondolin.__lastVmOptions.value as { sandbox?: { memory?: string } };
+    const opts = gondolin.__lastVmOptions.value as { sandbox?: { memory?: string; qemuPath?: string } };
     expect(opts.sandbox?.memory).toBeUndefined();
+    expect(opts.sandbox?.qemuPath).toBeUndefined();
   });
 });

@@ -473,6 +473,7 @@ async function ensureVm(opts: VmSessionOptions): Promise<VM> {
         sandbox: {
           debug: ["protocol"],
           ...(guestDir ? { imagePath: guestDir } : {}),
+          ...(config.qemuPath ? { qemuPath: config.qemuPath } : {}),
           ...(resolveVmCpu() ? { cpu: resolveVmCpu() } : {}),
           ...(resolveVmMemoryMb(config.vmMemoryMb) != null
             ? { memory: `${resolveVmMemoryMb(config.vmMemoryMb)}M` }

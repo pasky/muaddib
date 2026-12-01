@@ -1,0 +1,6 @@
+#!/bin/sh
+# QEMU under its own seccomp filter, for agent.tools.gondolin.qemuPath: a guest that
+# breaks into the QEMU device model still cannot exec/fork, regain privileges, use
+# obsolete syscalls or change scheduling/resource limits. Keep "x86_64" in this file's
+# name: gondolin infers the guest architecture from the qemuPath.
+exec qemu-system-x86_64 -sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny "$@"

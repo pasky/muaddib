@@ -131,6 +131,12 @@ export interface GondolinConfig {
    */
   vmMemoryMb?: number;
   /**
+   * QEMU binary for the VMs (gondolin's `sandbox.qemuPath`), e.g. the bundled
+   * `scripts/qemu-system-x86_64-seccomp` wrapper. Default: gondolin's host-arch
+   * `qemu-system-*` from PATH.
+   */
+  qemuPath?: string;
+  /**
    * Reusable named Gondolin config fragments.
    */
   profiles?: Record<string, GondolinProfileConfig>;
