@@ -46,13 +46,26 @@ export function responseText(response: AssistantMessage, sep = "\n"): string {
  * cleanResponseText() (command-executor.ts), whose IRC nick-strip regex would
  * eat a leading `<thinking>` as if it were `<SomeUser>` and leak the
  * reasoning body. Tags are matched case-insensitively with optional inner
- * whitespace. An unclosed `<thinking>` swallows to end of text (silence beats
- * leaking), and text preceding an unmatched `</thinking>` is treated as
+ * whitespace. An unclosed `<thinking>` that opens a line swallows to end of
+ * text (silence beats leaking); an unclosed one mid-line is prose quoting the
+ * tag ("the <thinking> strip") and stays visible, since swallowing it cut
+ * real answers short. Text preceding an unmatched `</thinking>` is treated as
  * reasoning too (its opener was in an earlier chunk).
  */
 export function extractThinking(text: string): { text: string; thinking: string } {
-  const { text: visible, captured } = extractTagged(text, "thinking");
-  return { text: visible, thinking: captured };
+  const parts: string[] = [];
+  const capture = (block: string): string => {
+    const inner = block.replace(/<\s*\/?\s*thinking\s*>/gi, "").trim();
+    if (inner) parts.push(inner);
+    return "";
+  };
+  const visible = text
+    .replace(/<\s*thinking\s*>[\s\S]*?<\s*\/\s*thinking\s*>/gi, capture)
+    .replace(/^[ \t]*<\s*thinking\s*>[\s\S]*$/im, capture)
+    // Anything left before a stray closer belongs to the thinking block too.
+    .replace(/^[\s\S]*<\s*\/\s*thinking\s*>/i, capture)
+    .trim();
+  return { text: visible, thinking: parts.join("\n") };
 }
 
 /**
@@ -89,21 +102,6 @@ export function extractStatus(text: string): { text: string; status: string; mat
     status: (leading[2] ?? "").trim(),
     matched: true,
   };
-}
-
-function extractTagged(text: string, tag: string): { text: string; captured: string } {
-  const parts: string[] = [];
-  const capture = (block: string): string => {
-    const inner = block.replace(new RegExp(`<\\s*/?\\s*${tag}\\s*>`, "gi"), "").trim();
-    if (inner) parts.push(inner);
-    return "";
-  };
-  const visible = text
-    .replace(new RegExp(`<\\s*${tag}\\s*>[\\s\\S]*?(?:<\\s*/\\s*${tag}\\s*>|$)`, "gi"), capture)
-    // Anything left before a stray closer belongs to the tagged block too.
-    .replace(new RegExp(`^[\\s\\S]*<\\s*/\\s*${tag}\\s*>`, "i"), capture)
-    .trim();
-  return { text: visible, captured: parts.join("\n") };
 }
 
 /** The "stay silent" sentinel: NULL, optionally quoted, any case. */

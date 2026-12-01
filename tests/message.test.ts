@@ -129,6 +129,13 @@ describe("extractThinking", () => {
     const { text, thinking } = extractThinking("<thinking>never closed reasoning");
     expect(text).toBe("");
     expect(thinking).toBe("never closed reasoning");
+
+    expect(extractThinking("answer\n  <thinking>never closed")).toEqual({ text: "answer", thinking: "never closed" });
+  });
+
+  it("keeps an unclosed <thinking> quoted mid-line as prose", () => {
+    const prose = 'Tick 98: the "proactive <thinking> strip" test fails on main.';
+    expect(extractThinking(prose)).toEqual({ text: prose, thinking: "" });
   });
 
   it("treats text before a stray </thinking> as reasoning continuation", () => {
