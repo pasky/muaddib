@@ -327,6 +327,10 @@ async function ensureVm(opts: VmSessionOptions): Promise<VM> {
   if (pending) return pending;
 
   const createPromise = (async () => {
+    if (config.qemuPath) {
+      // Checked before resume: any resume failure deletes the arc's checkpoint as stale.
+      accessSync(config.qemuPath, fsConstants.X_OK);
+    }
     const slotLimit = resolveVmSlotLimit(config.maxConcurrentVms);
     await acquireVmSlot(slotLimit);
 

@@ -20,6 +20,7 @@
     "config.json.example",
     "auth.json.example",
     "scripts/patch-deps.mjs",
+    "scripts/qemu-system-x86_64-seccomp",
     "docs",
     "README.md",
     "LICENSE"

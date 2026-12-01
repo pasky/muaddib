@@ -1563,7 +1563,7 @@ describe("gondolin — vmMemoryMb/qemuPath passthrough to sandbox options", () =
     const fakeVm = makeFakeVm();
     await registerFakeVm(fakeVm);
 
-    const qemuPath = "/opt/q/qemu-system-x86_64-seccomp";
+    const qemuPath = resolve("scripts/qemu-system-x86_64-seccomp");
     const config = { ...gondolinConfig, vmMemoryMb: 2048, qemuPath };
     const { tools } = createGondolinTools({ arc: "mem-arc", config });
     const bashTool = tools.find((t) => t.name === "bash")!;
@@ -1574,6 +1574,24 @@ describe("gondolin — vmMemoryMb/qemuPath passthrough to sandbox options", () =
     const opts = gondolin.__lastVmOptions.value as { sandbox?: { memory?: string; qemuPath?: string } };
     expect(opts.sandbox?.memory).toBe("2048M");
     expect(opts.sandbox?.qemuPath).toBe(qemuPath);
+  });
+
+  it("refuses a non-executable qemuPath before touching the arc's checkpoint", async () => {
+    const arc = "bad-qemu-arc";
+    const { getArcCheckpointPath } = await import("../src/agent/gondolin/fs.js");
+    const checkpointPath = getArcCheckpointPath(arc);
+    mkdirSync(dirname(checkpointPath), { recursive: true });
+    writeFileSync(checkpointPath, "checkpoint");
+    const fakeVm = makeFakeVm();
+    await registerFakeVm(fakeVm);
+
+    const config = { ...gondolinConfig, qemuPath: "/nonexistent/qemu-system-x86_64-seccomp" };
+    const { tools } = createGondolinTools({ arc, config });
+    const bashTool = tools.find((t) => t.name === "bash")!;
+    await expect(
+      bashTool.execute("id", { command: "echo hi" }, new AbortController().signal, () => {}),
+    ).rejects.toThrow(/ENOENT/);
+    expect(readFileSync(checkpointPath, "utf8")).toBe("checkpoint");
   });
 
   it("omits sandbox.memory and qemuPath when not set", async () => {
