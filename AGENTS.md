@@ -23,6 +23,7 @@
 - **Command Handling**: `src/rooms/command/*` (resolver, classifier, handler, rate limiter, context reduction)
 - **Agent Runtime**: `src/agent/session-runner.ts` + `src/agent/session-factory.ts` + `src/agent/tools/*`
 - **Gondolin Sandbox**: `src/agent/tools/gondolin-tools.ts` — agent read/write/edit/bash tools run inside per-arc QEMU micro-VMs, not on the host. Credentials never enter the VM: HTTP secrets are substituted and SSH is re-authenticated host-side (`src/agent/gondolin/network.ts`, configured per arc/profile via `env` / `ssh`).
+  - The VM can create symlinks to any host path in its workspace and `/events` (legitimately too: a venv's `python -> /usr/bin/python` means the guest's `/usr/bin`). Host code must treat those trees as hostile: access files there only via `readContainedFile`/`writeContainedFile` (`src/agent/gondolin/fs.ts`), and never keep host-written state (like session records) inside them.
 - **Persistence**:
   - Chat history: `src/history/chat-history-store.ts`
   - Chronicle: `src/chronicle/*`
