@@ -1303,6 +1303,20 @@ describe("gondolin — MEMORY.md in systemPromptSuffix", () => {
     expect(systemPromptRunContext).not.toContain("<user-memory");
   });
 
+  it("does not let a display-name nick path out of the arc's users/ dir", () => {
+    const secretWorkspace = getArcWorkspacePath("secret-arc");
+    mkdirSync(secretWorkspace, { recursive: true });
+    writeFileSync(`${secretWorkspace}/MEMORY.md`, "SECRET MEMORY");
+    mkdirSync(`${getArcWorkspacePath("public-arc")}/users`, { recursive: true });
+
+    const { systemPromptRunContext } = createGondolinTools({
+      arc: "public-arc",
+      config: gondolinConfig,
+      nick: "../../../secret-arc/workspace/MEMORY",
+    });
+    expect(systemPromptRunContext).not.toContain("SECRET MEMORY");
+  });
+
   it("omits <user-memory> tag when skipMemory is true", () => {
     const arc = "skip-user-memory-arc";
     const workspacePath = getArcWorkspacePath(arc);

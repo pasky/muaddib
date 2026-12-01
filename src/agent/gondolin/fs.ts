@@ -68,6 +68,8 @@ export function loadArcMemoryFile(arc: string): string {
  * Returns the file content, or `""` if the file is absent or unreadable.
  */
 export function loadArcUserMemoryFile(arc: string, nick: string): string {
+  // Discord/Slack display names may contain "/", which must not path out of users/.
+  if (nick.includes("/")) return "";
   const userMemoryPath = join(getArcWorkspacePath(arc), "users", `${nick}.md`);
   if (!existsSync(userMemoryPath)) return "";
   try {
