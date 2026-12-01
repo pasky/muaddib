@@ -1,15 +1,19 @@
 import { join } from "node:path";
 
 import { loadCredentialsFile, saveCredentialsFile } from "../auth/auth-store.js";
-import { buildArc } from "../rooms/message.js";
+import { buildArc, type RoomMessage } from "../rooms/message.js";
 
 export interface ParsedSetKeyArgs {
   provider: string;
   key: string | null;
 }
 
-export function buildUserArc(serverTag: string, nick: string): string {
-  return buildArc(serverTag, nick);
+/**
+ * Per-user arc for BYOK keys, budgets and cost ledgers. Keyed on the platform user ID where
+ * there is one: Discord/Slack display names are user-chosen and non-unique.
+ */
+export function buildUserArc(message: Pick<RoomMessage, "serverTag" | "nick" | "userId">): string {
+  return buildArc(message.serverTag, message.userId ?? message.nick);
 }
 
 export function parseSetKeyArgs(queryText: string): ParsedSetKeyArgs | null {

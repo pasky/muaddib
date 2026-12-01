@@ -338,6 +338,7 @@ export class DiscordRoomMonitor {
       channelName,
       arc: buildArc(serverTag, channelName),
       nick: event.username,
+      userId: event.authorId,
       mynick: event.mynick,
       content: cleanedContent,
       isDirect,

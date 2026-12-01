@@ -537,7 +537,7 @@ export class CommandExecutor {
 
     const { modelSpec, modeKey, trigger, runtime: resolvedRuntime, modeConfig, resolved, context } = result;
     runTags = [`mode=${modeKey}`, `trigger=${trigger}`, `model=${modelSpec}`];
-    const userArc = buildUserArc(message.serverTag, message.nick);
+    const userArc = buildUserArc(message);
     const budgetStatus = await checkUserBudget({
       costPolicy: this.runtime.config.getCostPolicyConfig(),
       userArc,
@@ -859,7 +859,7 @@ export class CommandExecutor {
 
     const lastMessage = context[context.length - 1];
     const queryText = lastMessage ? messageText(lastMessage) : "";
-    const userArc = buildUserArc(message.serverTag, message.nick);
+    const userArc = buildUserArc(message);
 
     let promptCompleted = false;
     try {
@@ -1238,7 +1238,7 @@ export class CommandExecutor {
     }
 
     const dmUserArc = message.isDirect
-      ? buildUserArc(message.serverTag, message.nick)
+      ? buildUserArc(message)
       : undefined;
 
     await this.runtime.chronicle.autoChronicler.checkAndChronicle(

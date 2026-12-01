@@ -50,7 +50,7 @@ export async function handleSetKeyCommand(
     ? message.secrets.setkeyKey
     : undefined;
   const key = secretKey ?? (args.key === "[redacted]" ? null : args.key);
-  const userArc = buildUserArc(message.serverTag, message.nick);
+  const userArc = buildUserArc(message);
 
   if (key) {
     userKeyStore.setOpenRouterKey(userArc, key);
@@ -72,7 +72,7 @@ export async function handleBalanceCommand(
   message: RoomMessage,
   deliver: (text: string) => Promise<void>,
 ): Promise<void> {
-  const userArc = buildUserArc(message.serverTag, message.nick);
+  const userArc = buildUserArc(message);
   const { costPolicy, keyStore, policyStore, ledger } = input;
   const status = await checkUserBudget({
     costPolicy,
@@ -172,7 +172,7 @@ export async function handleSetModelCommand(
   deliver: (text: string) => Promise<void>,
 ): Promise<void> {
   const { costPolicy, keyStore, policyStore, ledger, commandConfig, triggerToMode, triggerOverrides } = input;
-  const userArc = buildUserArc(message.serverTag, message.nick);
+  const userArc = buildUserArc(message);
 
   // Require BYOK-active
   const budgetStatus = await checkUserBudget({

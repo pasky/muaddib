@@ -14,6 +14,8 @@ export interface RoomMessage {
   isPrivate?: boolean;
   /** Whether the user is trusted per the room's userAllowlist. Undefined when no allowlist is configured, true/false when it is. */
   trusted?: boolean;
+  /** Stable platform user ID (Discord author ID, Slack user ID); per-user state is keyed on it, not on the user-chosen display name. */
+  userId?: string;
   platformId?: string;
   threadId?: string;
   responseThreadId?: string;

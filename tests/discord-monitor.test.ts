@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { AuthStore } from "../src/auth/auth-store.js";
+import { buildUserArc } from "../src/cost/user-key-store.js";
 import { RuntimeLogWriter } from "../src/app/logging.js";
 import { ChatHistoryStore } from "../src/history/chat-history-store.js";
 import { DiscordRoomMonitor } from "../src/rooms/discord/monitor.js";
@@ -773,6 +774,34 @@ describe("DiscordRoomMonitor", () => {
     expect(rows[0].message).toBe("<alice> hello");
     expect(rows[1].message).toBe("<alice> edited message");
 
+    await history.close();
+  });
+
+  it("keys per-user state on authorId, not the spoofable display name", async () => {
+    const history = createTempHistoryStore(20);
+    const seen: Array<{ nick: string; userId?: string; serverTag: string }> = [];
+    const monitor = new DiscordRoomMonitor({
+      roomConfig: { enabled: true },
+      history,
+      commandHandler: {
+        handleIncomingMessage: async (message) => {
+          seen.push({ nick: message.nick, userId: message.userId, serverTag: message.serverTag });
+        },
+      },
+    });
+    for (const authorId of ["111", "999"]) {
+      await monitor.processMessageEvent({
+        channelId: "dm-" + authorId,
+        username: "alice",
+        authorId,
+        content: "!setkey openrouter",
+        mynick: "muaddib",
+        isDirectMessage: true,
+      });
+    }
+    expect(seen).toHaveLength(2);
+    const [victim, impostor] = seen.map(buildUserArc);
+    expect(victim).not.toBe(impostor);
     await history.close();
   });
 

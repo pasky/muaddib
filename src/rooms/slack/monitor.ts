@@ -395,6 +395,7 @@ export class SlackRoomMonitor {
       channelName,
       arc: buildArc(serverTag, channelName),
       nick: event.username,
+      userId: event.userId,
       mynick: event.mynick,
       content: cleanedContent,
       isDirect,
