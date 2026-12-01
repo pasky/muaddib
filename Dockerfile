@@ -1,4 +1,4 @@
-FROM node:20-slim
+FROM node:22-slim
 
 # Install system dependencies
 RUN apt-get update && \
@@ -8,6 +8,7 @@ RUN apt-get update && \
         build-essential \
         qemu-system-x86 \
         qemu-utils \
+        imagemagick \
         && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
