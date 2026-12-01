@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { join, extname } from "node:path";
+import { basename, extname, join } from "node:path";
 
 import type { ChatHistoryStore } from "../../history/chat-history-store.js";
 import type { RoomConfig, ArtifactsConfig } from "../../config/muaddib-config.js";
@@ -696,10 +696,13 @@ export function findArtifactUrls(text: string, artifactsBaseUrl: string): Artifa
   const matches: ArtifactMatch[] = [];
   let m: RegExpExecArray | null;
   while ((m = pattern.exec(text)) !== null) {
-    matches.push({
-      url: m[0],
-      filename: decodeURIComponent(m[1]),
-    });
+    let filename: string;
+    try {
+      filename = decodeURIComponent(m[1]);
+    } catch {
+      continue; // malformed percent-encoding: not a valid artifact URL, leave it as-is
+    }
+    matches.push({ url: m[0], filename });
   }
   return matches;
 }
@@ -768,6 +771,13 @@ export async function replaceArtifactUrlsWithUploads(
   let attachmentIndex = 0;
 
   for (const match of matches) {
+    // The filename is percent-decoded from LLM-written (hence user-steerable) text: only a
+    // plain basename may be read, or "?..%2Fauth.json" uploads files from outside the
+    // artifacts dir. ("." / ".." / NUL fail to read below and keep the URL.)
+    if (match.filename !== basename(match.filename)) {
+      logger?.warn("Refusing artifact upload for non-basename filename", match.filename);
+      continue;
+    }
     const filePath = join(artifactsConfig.path, match.filename);
     try {
       const ext = extname(match.filename).toLowerCase();
@@ -784,7 +794,7 @@ export async function replaceArtifactUrlsWithUploads(
         snippetType: isText ? SNIPPET_TYPE_BY_EXT[ext] : undefined,
       });
 
-      result = result.replace(match.url, label);
+      result = result.replace(match.url, () => label);
     } catch (err) {
       logger?.warn("Failed to upload artifact as Slack file, keeping URL", match.filename, String(err));
     }

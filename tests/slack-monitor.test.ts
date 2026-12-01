@@ -1940,6 +1940,71 @@ describe("replaceArtifactUrlsWithUploads", () => {
     expect(uploaded[2].options.snippetType).toBeUndefined();
   });
 
+  it("refuses percent-encoded path traversal out of the artifacts dir", async () => {
+    const root = makeTempArtifactsDir();
+    const dir = join(root, "artifacts");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(root, "config.json"), '{"providers":{"openai":{"key":"sk-secret"}}}');
+
+    const uploaded: unknown[] = [];
+    const sender = {
+      sendMessage: async () => {},
+      uploadFile: async (_c: string, content: string | Buffer) => {
+        uploaded.push(content);
+      },
+    };
+
+    const text = "Here: https://art.example.com/?..%2Fconfig.json";
+    const result = await replaceArtifactUrlsWithUploads(
+      text,
+      "C123",
+      undefined,
+      { path: dir, url: "https://art.example.com" },
+      sender,
+    );
+
+    expect(uploaded).toHaveLength(0);
+    expect(result).toBe(text);
+  });
+
+  it("leaves malformed percent-encoding as-is instead of throwing", async () => {
+    const dir = makeTempArtifactsDir();
+    writeFileSync(join(dir, "ok.txt"), "x");
+    const sender = {
+      sendMessage: async () => {},
+      uploadFile: async () => {},
+    };
+
+    const result = await replaceArtifactUrlsWithUploads(
+      "See: https://art.example.com/?bad%E0.txt and https://art.example.com/?ok.txt",
+      "C123",
+      undefined,
+      { path: dir, url: "https://art.example.com" },
+      sender,
+    );
+
+    expect(result).toBe("See: https://art.example.com/?bad%E0.txt and [attachment 1: ok.txt]");
+  });
+
+  it("inserts the attachment label literally even if the filename decodes to $-patterns", async () => {
+    const dir = makeTempArtifactsDir();
+    writeFileSync(join(dir, "a$&b.txt"), "x");
+    const sender = {
+      sendMessage: async () => {},
+      uploadFile: async () => {},
+    };
+
+    const result = await replaceArtifactUrlsWithUploads(
+      "See: https://art.example.com/?a%24%26b.txt",
+      "C123",
+      undefined,
+      { path: dir, url: "https://art.example.com" },
+      sender,
+    );
+
+    expect(result).toBe("See: [attachment 1: a$&b.txt]");
+  });
+
   it("leaves URL as-is when file does not exist on disk", async () => {
     const dir = makeTempArtifactsDir();
     // No file written
