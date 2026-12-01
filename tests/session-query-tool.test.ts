@@ -102,7 +102,7 @@ afterEach(async () => {
 });
 
 async function writeMinimalRecord(arc: string, slug: string): Promise<string> {
-  const dir = join(muaddibHome, "arcs", arc, "workspace", ".sessions", `session-${slug}`);
+  const dir = join(muaddibHome, "arcs", arc, "session-records", `session-${slug}`);
   await mkdir(dir, { recursive: true });
   const path = join(dir, ".session-record.jsonl");
   const { writeFile } = await import("node:fs/promises");
@@ -111,7 +111,7 @@ async function writeMinimalRecord(arc: string, slug: string): Promise<string> {
 }
 
 async function writeMinimalOracleRecord(arc: string, rootSlug: string, oracleId: string): Promise<string> {
-  const dir = join(muaddibHome, "arcs", arc, "workspace", ".sessions", `session-${rootSlug}`);
+  const dir = join(muaddibHome, "arcs", arc, "session-records", `session-${rootSlug}`);
   await mkdir(dir, { recursive: true });
   const path = join(dir, `${oracleId}.session-record.jsonl`);
   const { writeFile } = await import("node:fs/promises");
@@ -173,7 +173,7 @@ describe("session_query prompt-cache prefix guarantee", () => {
   it("sends a follow-up whose systemPrompt + tools + stored messages are byte-identical to what the original session ended with", async () => {
     const arc = "testsrv##chan";
     const slug = "abcabc12";
-    const dir = join(muaddibHome, "arcs", arc, "workspace", ".sessions", `session-${slug}`);
+    const dir = join(muaddibHome, "arcs", arc, "session-records", `session-${slug}`);
     await mkdir(dir, { recursive: true });
     const sessionFile = join(dir, ".session-record.jsonl");
 
@@ -312,7 +312,7 @@ describe("session_query prompt-cache prefix guarantee", () => {
     // in muaddib's custom entries; the transcript has no system messages.
     const arc = "testsrv##chan";
     const slug = "01d5e551";
-    const dir = join(muaddibHome, "arcs", arc, "workspace", ".sessions", `session-${slug}`);
+    const dir = join(muaddibHome, "arcs", arc, "session-records", `session-${slug}`);
     await mkdir(dir, { recursive: true });
     const sessionFile = join(dir, ".session-record.jsonl");
     const storedPrompt = "You are Muaddib (legacy session).";

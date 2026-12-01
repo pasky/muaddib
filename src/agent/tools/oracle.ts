@@ -128,14 +128,14 @@ export function createDefaultOracleExecutor(
     const toolSet = invocation
       ? invocation.getToolSet()
       : { tools: [] };
-    const oracleRecordId = toolSet.sessionHostDir
+    const oracleRecordId = toolSet.sessionRecordDir
       ? `oracle-${randomUUID().slice(0, 8)}`
       : undefined;
     const oracleRecordFile = oracleRecordId
       ? `${oracleRecordId}.session-record.jsonl`
       : undefined;
-    const oracleSessionQueryId = toolSet.sessionHostDir && oracleRecordId
-      ? `${basename(toolSet.sessionHostDir)}/${oracleRecordId}`
+    const oracleSessionQueryId = toolSet.sessionRecordDir && oracleRecordId
+      ? `${basename(toolSet.sessionRecordDir)}/${oracleRecordId}`
       : undefined;
     const oracleToolSet: ToolSet = {
       ...toolSet,
@@ -154,8 +154,8 @@ export function createDefaultOracleExecutor(
       authStorage: options.authStorage,
       sessionLimits: options.toolsConfig?.oracle?.sessionLimits,
       logger,
-      sessionFile: oracleToolSet.sessionHostDir && oracleRecordFile
-        ? join(oracleToolSet.sessionHostDir, oracleRecordFile)
+      sessionFile: oracleToolSet.sessionRecordDir && oracleRecordFile
+        ? join(oracleToolSet.sessionRecordDir, oracleRecordFile)
         : undefined,
     });
 

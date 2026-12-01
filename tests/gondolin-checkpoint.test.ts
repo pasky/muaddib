@@ -7,7 +7,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 
 import { AuthStore } from "../src/auth/auth-store.js";
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -1333,12 +1333,15 @@ describe("gondolin — MEMORY.md in systemPromptSuffix", () => {
     symlinkSync(join(outside, "victim"), join(workspacePath, ".arc-name"));
     symlinkSync(outside, join(workspacePath, ".sessions"));
 
-    const { systemPromptSuffix, systemPromptRunContext } = createGondolinTools({ arc, config: gondolinConfig, nick: "alice" });
+    const { systemPromptSuffix, systemPromptRunContext, sessionRecordDir } = createGondolinTools({ arc, config: gondolinConfig, nick: "alice" });
 
     expect(`${systemPromptSuffix}${systemPromptRunContext}`).not.toContain("HOST SECRET");
     expect(readFileSync(join(outside, "victim"), "utf8")).toBe("untouched");
     expect(readFileSync(join(workspacePath, ".arc-name"), "utf8")).toBe(arc);
     expect(readdirSync(outside).sort()).toEqual(["alice.md", "auth.json", "victim"]);
+    // The host appends agent-authored text to session records: they must live where the VM
+    // cannot swap them for a symlink (e.g. to ~/.bashrc).
+    expect(relative(workspacePath, sessionRecordDir!).startsWith("..")).toBe(true);
     rmSync(outside, { recursive: true, force: true });
   });
 

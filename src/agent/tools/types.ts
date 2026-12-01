@@ -26,12 +26,10 @@ export interface ToolSet {
   systemPromptSuffix?: string;
   systemPromptRunContext?: string;
   /**
-   * Host-side directory colocated with the session's workspace files
-   * (e.g. `$MUADDIB_HOME/arcs/<arc>/workspace/.sessions/session-<id>`).
-   * Used by `SessionRunner` to drop the pi-coding-agent JSONL
-   * conversation record alongside the session's artefacts.
+   * Host-only directory for the session's pi-coding-agent JSONL conversation records
+   * (`$MUADDIB_HOME/arcs/<arc>/session-records/session-<id>`, named like the VM working dir).
    */
-  sessionHostDir?: string;
+  sessionRecordDir?: string;
 }
 
 /**

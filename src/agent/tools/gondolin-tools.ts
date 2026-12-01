@@ -88,7 +88,7 @@ export function createGondolinTools(options: GondolinToolsOptions): ToolSet {
   const bashTimeoutSeconds = config.bashTimeoutSeconds ?? 270;
   const vmOpTimeoutMs = bashTimeoutSeconds * 1000;
 
-  const { getVm, sessionDir, sessionHostDir } = createVmSession({
+  const { getVm, sessionDir, sessionRecordDir } = createVmSession({
     arc,
     serverTag,
     channelName,
@@ -148,7 +148,7 @@ export function createGondolinTools(options: GondolinToolsOptions): ToolSet {
 
   const dispose = () => checkpointGondolinArc(arc, logger);
 
-  return { tools, dispose, systemPromptSuffix, systemPromptRunContext, sessionHostDir };
+  return { tools, dispose, systemPromptSuffix, systemPromptRunContext, sessionRecordDir };
 }
 
 // ── System prompt construction ──────────────────────────────────────────────

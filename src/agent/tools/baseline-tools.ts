@@ -163,6 +163,6 @@ export function createBaselineAgentTools(options: BaselineToolOptions): ToolSet 
     dispose: gondolinToolSet.dispose,
     systemPromptSuffix: gondolinToolSet.systemPromptSuffix,
     systemPromptRunContext: gondolinToolSet.systemPromptRunContext,
-    sessionHostDir: gondolinToolSet.sessionHostDir,
+    sessionRecordDir: gondolinToolSet.sessionRecordDir,
   };
 }

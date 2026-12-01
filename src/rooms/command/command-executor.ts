@@ -235,8 +235,8 @@ export class CommandExecutor {
           logger: input.logger,
           onAgentCreated: input.onAgentCreated,
           finalTurnOnly: input.finalTurnOnly,
-          sessionFile: input.toolSet.sessionHostDir
-            ? join(input.toolSet.sessionHostDir, ".session-record.jsonl")
+          sessionFile: input.toolSet.sessionRecordDir
+            ? join(input.toolSet.sessionRecordDir, ".session-record.jsonl")
             : undefined,
         }));
 

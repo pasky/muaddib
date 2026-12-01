@@ -20,6 +20,7 @@ import {
 import { Type } from "typebox";
 
 import { getMuaddibHome } from "../../config/paths.js";
+import { getArcSessionRecordsDir } from "../gondolin/fs.js";
 import { recordUsage, withCostSpan } from "../../cost/cost-span.js";
 import { LLM_CALL_TYPE } from "../../cost/llm-call-type.js";
 import { responseText } from "../message.js";
@@ -75,9 +76,9 @@ const QUESTION_ENVELOPE = (question: string): string =>
  * Locate a session JSONL file by root slug or parent-qualified oracle id.
  *
  * Root command sessions live at
- * `$MUADDIB_HOME/arcs/<arc>/workspace/.sessions/session-<slug>/.session-record.jsonl`.
- * Nested oracle transcripts share the root command working directory and live at
- * `$MUADDIB_HOME/arcs/<arc>/workspace/.sessions/session-<root>/oracle-<slug>.session-record.jsonl`.
+ * `$MUADDIB_HOME/arcs/<arc>/session-records/session-<slug>/.session-record.jsonl`.
+ * Nested oracle transcripts share the root command's record dir and live at
+ * `$MUADDIB_HOME/arcs/<arc>/session-records/session-<root>/oracle-<slug>.session-record.jsonl`.
  * Searches the requesting arc first, then all other arcs.
  */
 export function findSessionFileById(sessionId: string, preferredArc?: string): string | null {
@@ -95,7 +96,7 @@ export function findSessionFileById(sessionId: string, preferredArc?: string): s
     : arcNames;
 
   for (const arcName of orderedArcs) {
-    const candidate = join(arcsRoot, arcName, "workspace", ".sessions", relativePath);
+    const candidate = join(getArcSessionRecordsDir(arcName), relativePath);
     if (existsSync(candidate)) return candidate;
   }
   return null;

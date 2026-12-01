@@ -6,7 +6,7 @@
 
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { accessSync, constants as fsConstants, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, constants as fsConstants, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
 
@@ -24,7 +24,7 @@ import type { GondolinConfig } from "../../config/muaddib-config.js";
 import type { Logger } from "../../app/logging.js";
 import type { ArcEventsWatcher } from "../../events/watcher.js";
 import { loadBundledSkills } from "../skills/load-skills.js";
-import { getArcWorkspacePath, getArcCheckpointPath, createVmMounts, writeContainedFile } from "./fs.js";
+import { getArcWorkspacePath, getArcCheckpointPath, getArcSessionRecordsDir, createVmMounts, writeContainedFile } from "./fs.js";
 import { createVmHttpHooks, createVmSshEgress } from "./network.js";
 import { resolveGondolinEnv } from "./env.js";
 import { getMuaddibHome } from "../../config/paths.js";
@@ -709,6 +709,19 @@ export async function closeAllVms(): Promise<void> {
 }
 
 /** Upper bound on signal-triggered VM shutdown, so a stuck close can't block exit. */
+/** Session working dirs (and their host-side records) kept per arc at checkpoint time. */
+const KEPT_SESSIONS = 8;
+
+/** Mirror the guest's session-dir pruning on the host-only record dirs, newest first. */
+function pruneSessionRecords(arc: string): void {
+  const recordsDir = getArcSessionRecordsDir(arc);
+  if (!existsSync(recordsDir)) return;
+  const sessions = readdirSync(recordsDir)
+    .map((name) => ({ path: join(recordsDir, name), mtimeMs: statSync(join(recordsDir, name)).mtimeMs }))
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  for (const { path } of sessions.slice(KEPT_SESSIONS)) rmSync(path, { recursive: true, force: true });
+}
+
 const SHUTDOWN_TIMEOUT_MS = 20_000;
 
 function installProcessCleanupHandlers() {
@@ -820,7 +833,8 @@ export async function checkpointGondolinArc(
   const checkpointPromise = (async () => {
     try {
       await vm.exec(["/bin/sh", "-c",
-        "ls -1dt /workspace/.sessions/session-* 2>/dev/null | tail -n +9 | xargs rm -rf"]);
+        `ls -1dt /workspace/.sessions/session-* 2>/dev/null | tail -n +${KEPT_SESSIONS + 1} | xargs rm -rf`]);
+      pruneSessionRecords(arc);
       await checkpointVmWithOverwriteWorkaround(arc, vm, checkpointPath, logger);
       logger?.info(`Gondolin VM checkpointed for arc ${arc}: ${checkpointPath}`);
     } catch (err) {
@@ -873,9 +887,8 @@ export interface VmSession {
   getVm: () => Promise<VM>;
   /** Session working directory as seen from inside the VM (e.g. `/workspace/.sessions/session-<id>`). */
   sessionDir: string;
-  /** Same directory as seen from the host filesystem — used for colocating
-   * the pi-coding-agent conversation record alongside the session's files. */
-  sessionHostDir: string;
+  /** Host-only directory for this session's pi-coding-agent conversation records (named like `sessionDir`). */
+  sessionRecordDir: string;
 }
 
 /**
@@ -906,14 +919,9 @@ export function createVmSession(opts: VmSessionOptions): VmSession {
 
   const sessionSlug = `session-${randomUUID().slice(0, 8)}`;
   const sessionDir = `/workspace/.sessions/${sessionSlug}`;
-  const sessionHostDir = join(workspacePath, ".sessions", sessionSlug);
-  // Create the host-side directory eagerly so callers (e.g. SessionManager)
-  // can write the conversation record before the VM has even booted. The VM
-  // owns this tree: drop a symlink planted as .sessions rather than create
-  // session dirs wherever it points.
-  const sessionsHostDir = join(workspacePath, ".sessions");
-  if (lstatSync(sessionsHostDir, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(sessionsHostDir);
-  mkdirSync(sessionHostDir, { recursive: true });
+  const sessionRecordDir = join(getArcSessionRecordsDir(arc), sessionSlug);
+  // Eagerly, so the conversation record can be written before the VM has even booted.
+  mkdirSync(sessionRecordDir, { recursive: true });
 
   let vmReady: Promise<VM> | null = null;
 
@@ -930,5 +938,5 @@ export function createVmSession(opts: VmSessionOptions): VmSession {
     return vmReady;
   }
 
-  return { getVm, sessionDir, sessionHostDir };
+  return { getVm, sessionDir, sessionRecordDir };
 }

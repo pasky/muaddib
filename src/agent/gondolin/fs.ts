@@ -53,6 +53,15 @@ export function getArcEventsDir(arc: string): string {
 }
 
 /**
+ * Session conversation records live *outside* the VM-writable workspace: the host appends
+ * agent-authored text to them, so a record the VM could replace with a symlink (say, to
+ * ~/.bashrc) would let it write anywhere the operator can.
+ */
+export function getArcSessionRecordsDir(arc: string): string {
+  return join(getMuaddibHome(), "arcs", arc, "session-records");
+}
+
+/**
  * Best-effort read of `/workspace/MEMORY.md` for the given arc.
  * Returns the file content, or `""` if the file is absent or unreadable.
  */

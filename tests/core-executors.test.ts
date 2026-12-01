@@ -287,7 +287,7 @@ describe("oracle executor with invocation context", () => {
       dispose: parentDispose,
       systemPromptSuffix: "Filesystem: $HOME=/workspace persists across sessions.",
       systemPromptRunContext: "Your working directory in this session: /workspace/.sessions/session-parent",
-      sessionHostDir: "/tmp/session-parent",
+      sessionRecordDir: "/tmp/session-parent",
     }));
 
     const executor = createDefaultOracleExecutor(
@@ -311,7 +311,7 @@ describe("oracle executor with invocation context", () => {
     expect(toolNames).not.toContain("oracle");
     expect(oracleMock.capturedOptions.toolSet.systemPromptSuffix).toBe("Filesystem: $HOME=/workspace persists across sessions.");
     expect(oracleMock.capturedOptions.toolSet.systemPromptRunContext).toBe("Your working directory in this session: /workspace/.sessions/session-parent");
-    expect(oracleMock.capturedOptions.toolSet.sessionHostDir).toBe("/tmp/session-parent");
+    expect(oracleMock.capturedOptions.toolSet.sessionRecordDir).toBe("/tmp/session-parent");
     expect(oracleMock.capturedOptions.toolSet.dispose).toBeUndefined();
     expect(oracleMock.capturedOptions.sessionFile).toMatch(/^\/tmp\/session-parent\/oracle-[0-9a-f]{8}\.session-record\.jsonl$/u);
     expect(parentDispose).not.toHaveBeenCalled();
@@ -367,7 +367,7 @@ describe("oracle executor with invocation context", () => {
         getToolSet: () => ({
           tools: [{ name: "web_search", persistType: "summary" }] as any[],
           systemPromptSuffix: "Filesystem: $HOME=/workspace persists across sessions.",
-          sessionHostDir: "/tmp/session-parent",
+          sessionRecordDir: "/tmp/session-parent",
         }),
       },
     );
