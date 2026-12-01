@@ -137,9 +137,10 @@ function createRuntimeMessageContext(
   const date = now.toISOString().slice(0, 10);
   const time = `${pad(now.getHours(), 2)}-${pad(now.getMinutes(), 2)}-${pad(now.getSeconds(), 2)}`;
   const preview = sanitizeMessagePreview(input.message);
-  const arcSafe = input.arc.replaceAll("/", "_").replaceAll("\\", "_");
+  const pathSafe = (part: string) => part.replaceAll("/", "_").replaceAll("\\", "_");
+  const arcSafe = pathSafe(input.arc);
 
-  const filename = `${time}-${input.nick}-${preview}.log`;
+  const filename = `${time}-${pathSafe(input.nick)}-${preview}.log`;
   const logPath = join(muaddibHome, "logs", date, arcSafe, filename);
 
   return {

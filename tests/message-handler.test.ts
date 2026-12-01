@@ -729,7 +729,8 @@ describe("RoomMessageHandler", () => {
     await runtimeLogs.withMessageContext(
       {
         arc: "libera##test",
-        nick: "alice",
+        // A Discord/Slack display name may contain "/": it must not path the log file elsewhere.
+        nick: "../../../alice",
         message: "!s ping",
       },
       async () => {
@@ -3352,18 +3353,21 @@ describe("RoomMessageHandler", () => {
       }),
     });
 
-    const t1 = handler.handleIncomingMessage(makeMessage("!s first", { isDirect: true }), {
+    const t1 = handler.handleIncomingMessage(makeMessage("!s first", { isDirect: true, userId: "U1" }), {
       sendResponse: async () => {},
     });
 
     await firstStarted.promise;
+
+    // A different user with the same display name must not steer this user's session.
+    await handler.handleIncomingMessage(makeMessage("impostor", { userId: "U2" }));
 
     // Send a passive message while agent is running
     const interruptPersisted = waitForPersistedMessage(
       history,
       (message) => message.content === "interrupt me",
     );
-    handler.handleIncomingMessage(makeMessage("interrupt me"));
+    handler.handleIncomingMessage(makeMessage("interrupt me", { userId: "U1" }));
 
     await interruptPersisted;
 

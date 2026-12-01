@@ -42,7 +42,7 @@ export type {
   SendResult,
 } from "./command-executor.js";
 
-/** Key for session isolation: arc + nick (or arc + thread for threaded messages). */
+/** Key for session isolation: arc + user (or arc + thread for threaded messages). */
 function sessionKey(message: RoomMessage): string {
   const arc = message.arc;
   if (message.threadId) {
@@ -54,7 +54,8 @@ function sessionKey(message: RoomMessage): string {
   if (message.isPrivate) {
     return `${arc}\0*\0`;
   }
-  return `${arc}\0${message.nick.toLowerCase()}\0`;
+  // Display names are not unique on Discord/Slack: key on the platform user ID there.
+  return `${arc}\0${message.userId ?? message.nick.toLowerCase()}\0`;
 }
 
 type ApprovalCommandAction = "approve" | "deny";
