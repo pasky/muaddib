@@ -8,6 +8,7 @@
 import { modelStrCore, parseModelSpec } from "../../models/model-spec.js";
 import {
   checkUserBudget,
+  applyUserPolicyOverride,
   resolveCostPolicyConfig,
 } from "../../cost/cost-policy.js";
 import type { CostPolicyConfig } from "../../config/muaddib-config.js";
@@ -89,9 +90,10 @@ export async function handleBalanceCommand(
   });
 
   const byokRef = `To bring your own OpenRouter key: ${dmCommandReference(message, "!setkey")}`;
+  const globalPolicy = resolveCostPolicyConfig(costPolicy);
+  const policy = globalPolicy && applyUserPolicyOverride(globalPolicy, policyStore.getBudgetOverride(userArc));
 
   if (status.state === "byok") {
-    const policy = resolveCostPolicyConfig(costPolicy);
     if (!policy) {
       await deliver(`${message.nick}: BYOK is active via OpenRouter. Free budget enforcement is disabled on this bot. To clear your key: ${dmCommandReference(message, "!setkey openrouter")}`);
       return;
@@ -104,7 +106,6 @@ export async function handleBalanceCommand(
   }
 
   if (status.state === "exempt") {
-    const policy = resolveCostPolicyConfig(costPolicy);
     if (!policy) {
       await deliver(`${message.nick}: operator-funded access is enabled for you (exempt), and free budget enforcement is disabled on this bot.`);
       return;
@@ -115,17 +116,15 @@ export async function handleBalanceCommand(
     return;
   }
 
-  const policy = resolveCostPolicyConfig(costPolicy);
   if (!policy) {
     await deliver(`${message.nick}: free budget enforcement is disabled on this bot. ${byokRef}`);
     return;
   }
 
   const spent = status.spent ?? 0;
-  const remaining = status.remaining ?? Math.max(0, policy.freeTierBudgetUsd - spent);
-  const windowHours = status.windowHours ?? policy.freeTierWindowHours;
+  const remaining = status.remaining ?? 0;
   const breakdown = formatSpendBreakdown(
-    await ledger.getUserCostRowsInWindow(userArc, windowHours, { byok: false }),
+    await ledger.getUserCostRowsInWindow(userArc, policy.freeTierWindowHours, { byok: false }),
     message.arc,
   );
 

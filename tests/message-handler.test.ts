@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -1553,7 +1553,7 @@ describe("RoomMessageHandler", () => {
     }
   });
 
-  it("reports the free-tier balance for !balance using shared policy defaults", async () => {
+  it("reports the free-tier balance for !balance with shared defaults and per-user overrides", async () => {
     const history = createTempHistoryStore(40);
     await history.initialize();
     const muaddibHome = await mkdtemp(join(tmpdir(), "muaddib-balance-"));
@@ -1605,6 +1605,18 @@ describe("RoomMessageHandler", () => {
       );
       expect(sent[0]).toContain("/msg muaddib !setkey");
       expect(sent[0]).not.toContain("openrouter.ai");
+
+      // A per-user override changes the budget and window shown, not just the remaining amount.
+      const policyDir = join(muaddibHome, "users", userArc);
+      await mkdir(policyDir, { recursive: true });
+      await writeFile(join(policyDir, "policy.json"), JSON.stringify({ freeTierBudgetUsd: 5, freeTierWindowHours: 48 }));
+      await handler.handleIncomingMessage(incoming, {
+        sendResponse: async (text) => {
+          sent.push(text);
+        },
+      });
+      expect(sent[1]).toContain("free usage is $1.55 / $5.00 in the last 48h");
+      expect(sent[1]).toContain("; $3.45 remaining.");
     } finally {
       await rm(muaddibHome, { recursive: true, force: true });
       await history.close();
