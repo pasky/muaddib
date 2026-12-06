@@ -180,8 +180,8 @@
             "triggers": {
               "!s": {
                 "tools": { "visitWebpage": { "model": "" } },
-                "refusalFallbackModels": ["openrouter:xiaomi/mimo-v2.6-pro"],
-                "overloadFallbackModels": ["openrouter:xiaomi/mimo-v2.6-pro", "openai:gpt-5.6-luna"]
+                "refusalFallbackModels": ["openrouter:xiaomi/mimo-v2.6-flash#xiaomi/fp8,cohere/fp8,venice/fp8"],
+                "overloadFallbackModels": ["openrouter:xiaomi/mimo-v2.6-flash#xiaomi/fp8,cohere/fp8,venice/fp8", "openai:gpt-5.6-luna"]
               },
               "!a": {
                 "autoReduceContext": true,
