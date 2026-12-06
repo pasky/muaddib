@@ -71,7 +71,16 @@ describe("E2E: Refusal → fallback → annotated response", () => {
       textStream("The answer to your question is 42."),
     ];
 
-    const runtime = buildRuntime(ctx, e2eConfig());
+    // No trigger-level stage, so the pinned global agent.refusalFallbackModels runs.
+    const runtime = buildRuntime(ctx, deepMerge(e2eConfig(), {
+      rooms: {
+        common: {
+          command: {
+            modes: { serious: { triggers: { "!s": { refusalFallbackModels: [] } } } },
+          },
+        },
+      },
+    }));
 
     const monitor = buildIrcMonitor(runtime, ctx.sender);
 
