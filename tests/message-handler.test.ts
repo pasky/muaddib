@@ -226,6 +226,7 @@ function makeRunner(
   return (input) => ({
     prompt: async () => {
       const result = makeRunnerResult(text, options);
+      recordRunnerUsage(input.model, result.usage);
       await input.onResponse(result.text, { interim: false });
       return result;
     },
@@ -249,12 +250,17 @@ function makeUsageRecord(inputTokens: number, outputTokens: number, totalCost: n
   };
 }
 
-function recordCurrentSpanUsage(totalCost: number, inputTokens = 1, outputTokens = 1): void {
+/** Record usage into the active cost span the way SessionRunner does. */
+function recordRunnerUsage(model: string, usage: ReturnType<typeof makeUsageRecord>): void {
   const spanName = currentCostSpan()?.name;
   const callType = spanName && isLlmCallType(spanName)
     ? spanName
     : LLM_CALL_TYPE.AGENT_RUN;
-  recordUsage(callType, "openai:gpt-4o-mini", makeUsageRecord(inputTokens, outputTokens, totalCost));
+  recordUsage(callType, model, usage);
+}
+
+function recordCurrentSpanUsage(totalCost: number, inputTokens = 1, outputTokens = 1): void {
+  recordRunnerUsage("openai:gpt-4o-mini", makeUsageRecord(inputTokens, outputTokens, totalCost));
 }
 
 function makeRunnerWithBlockedBackgroundWork(options: {
@@ -304,6 +310,7 @@ function makeRunnerWithBlockedBackgroundWork(options: {
         totalCost: options.totalCost ?? 0.35,
         toolCallsCount: options.toolCallsCount ?? 1,
       });
+      recordRunnerUsage(input.model, result.usage);
       await input.onResponse(result.text, { interim: false });
       return {
         ...result,
@@ -1699,6 +1706,7 @@ describe("RoomMessageHandler", () => {
               outputTokens: 5,
               totalCost: 0.05,
             });
+            recordRunnerUsage(input.model, result.usage);
             await input.onResponse(result.text, { interim: false });
             return result;
           },
@@ -2546,7 +2554,7 @@ describe("RoomMessageHandler", () => {
             totalCost: 0.15,
             toolCallsCount: 1,
           });
-          recordUsage(LLM_CALL_TYPE.AGENT_RUN, "openai:gpt-4o-mini", result.usage);
+          recordRunnerUsage(input.model, result.usage);
           await input.onResponse(result.text, { interim: false });
           return result;
         },

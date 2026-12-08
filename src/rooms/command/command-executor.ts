@@ -42,7 +42,7 @@ import { remapToOpenRouter } from "../../cost/model-remap.js";
 import { buildUserArc, UserKeyStore } from "../../cost/user-key-store.js";
 import { UserPolicyStore } from "../../cost/user-policy-store.js";
 import { UserCostLedger } from "../../cost/user-cost-ledger.js";
-import { withPersistedCostSpan, recordUsage, withCostSpan, currentCostSpan } from "../../cost/cost-span.js";
+import { withPersistedCostSpan, withCostSpan, currentCostSpan } from "../../cost/cost-span.js";
 import { LLM_CALL_TYPE, COST_SOURCE, type CostSource } from "../../cost/llm-call-type.js";
 import { ContextReducerTs, type ContextReducer } from "./context-reducer.js";
 import { dmCommandReference, type RoomMessage } from "../message.js";
@@ -732,7 +732,6 @@ export class CommandExecutor {
             // memory/skill maintenance (the memory prompt covers both).
             memoryUpdate: resolved.modelOverride ? false : resolvedRuntime.memoryUpdate,
             toolSummary: resolvedRuntime.toolSummary,
-            modelSpec: effectiveModelSpec,
           },
           async ({ usage, toolCallsCount }) => {
             try {
@@ -878,7 +877,6 @@ export class CommandExecutor {
               reasoningEffort,
               refusalFallbackModels: this.refusalFallbackChain(modelSpec, refusalFallbackModels),
               overloadFallbackModels: this.overloadFallbackChain(modelSpec, trigger),
-              modelSpec,
             },
             async () => {
               promptCompleted = true;
@@ -999,7 +997,7 @@ export class CommandExecutor {
     queryText: string,
     contextMessages: Message[],
     tools: MuaddibTool[],
-    opts: { reasoningEffort: string; visionModel?: string; refusalFallbackModels: string[]; overloadFallbackModels: string[]; memoryUpdate?: boolean; toolSummary?: boolean; modelSpec?: string },
+    opts: { reasoningEffort: string; visionModel?: string; refusalFallbackModels: string[]; overloadFallbackModels: string[]; memoryUpdate?: boolean; toolSummary?: boolean },
     afterResponse: (result: PromptRunResult) => Promise<void>,
     triggerTs?: string,
   ): Promise<PromptRunResult> {
@@ -1017,15 +1015,10 @@ export class CommandExecutor {
       overloadFallbackModels: opts.overloadFallbackModels,
     });
 
-    // Record top-level usage into the active cost span.  The session runner
-    // may have already recorded per-turn entries; if the span has no entries
-    // yet (e.g. mocked runners in tests) this ensures the aggregate is captured.
+    // The session runner records its own usage into the active cost span.
     const span = currentCostSpan();
     if (!span) {
       throw new Error("invokeAndPostProcess must run inside a cost span.");
-    }
-    if (agentResult.usage && span.allEntries().length === 0) {
-      recordUsage(LLM_CALL_TYPE.AGENT_RUN, opts.modelSpec ?? "unknown", agentResult.usage);
     }
 
     const result: PromptRunResult = {
