@@ -147,7 +147,7 @@ export interface ResolvedExecution {
 
 /** Result from invokeAndPostProcess — the shared agent invocation tail. */
 interface PromptRunResult {
-  usage: Usage | null;
+  usage: Usage;
   /** Peak single-turn input tokens (input + cacheRead + cacheWrite) — actual context window fill. */
   peakTurnInput: number;
   toolCallsCount: number;
@@ -737,7 +737,7 @@ export class CommandExecutor {
           async ({ usage, toolCallsCount }) => {
             try {
               // Send optional human-readable followups for expensive runs/milestones.
-              if (usage && usage.cost.total > 0) {
+              if (usage.cost.total > 0) {
                 await this.emitCostFollowups(message, usage, toolCallsCount, deliver);
               }
 
@@ -754,7 +754,7 @@ export class CommandExecutor {
         );
 
         // Log the completed agent run with cost/context stats.
-        const costStr = usage ? `$${usage.cost.total.toFixed(4)}` : "?";
+        const costStr = `$${usage.cost.total.toFixed(4)}`;
         let ctxStr = peakTurnInput > 0 ? `${Math.round(peakTurnInput / 1000)}k` : "?";
         if (peakTurnInput > 0) {
           try {
@@ -1020,15 +1020,18 @@ export class CommandExecutor {
     // Record top-level usage into the active cost span.  The session runner
     // may have already recorded per-turn entries; if the span has no entries
     // yet (e.g. mocked runners in tests) this ensures the aggregate is captured.
-    if (agentResult.usage) {
-      const span = currentCostSpan();
-      if (span && span.allEntries().length === 0) {
-        recordUsage(LLM_CALL_TYPE.AGENT_RUN, opts.modelSpec ?? "unknown", agentResult.usage);
-      }
+    const span = currentCostSpan();
+    if (!span) {
+      throw new Error("invokeAndPostProcess must run inside a cost span.");
+    }
+    if (agentResult.usage && span.allEntries().length === 0) {
+      recordUsage(LLM_CALL_TYPE.AGENT_RUN, opts.modelSpec ?? "unknown", agentResult.usage);
     }
 
     const result: PromptRunResult = {
-      usage: agentResult.usage,
+      // The whole run's spend: the agent's own LLM usage plus what its tools
+      // recorded (generate_image, oracle and other subagents).
+      usage: span.totalUsage(),
       peakTurnInput: agentResult.peakTurnInput,
       toolCallsCount: agentResult.toolCallsCount ?? 0,
     };

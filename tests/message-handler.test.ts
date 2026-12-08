@@ -2524,6 +2524,48 @@ describe("RoomMessageHandler", () => {
     await history.close();
   });
 
+  it("cost followup counts tool-side spend (e.g. generate_image), not just the agent's own LLM usage", async () => {
+    const history = createTempHistoryStore(40);
+    await history.initialize();
+
+    const incoming = makeMessage("!s draw something", { isDirect: true });
+    const sent: string[] = [];
+
+    const handler = createHandler({
+      roomConfig: roomConfig as any,
+      history,
+      classifyMode: async () => "EASY_SERIOUS",
+      runnerFactory: (input) => ({
+        prompt: async () => {
+          // As the real runtime does: the image tool and the session runner
+          // each record into the active cost span.
+          recordUsage(LLM_CALL_TYPE.GENERATE_IMAGE, "openrouter:google/gemini-nano-banana-3", makeUsageRecord(20, 1000, 0.1));
+          const result = makeRunnerResult("here is your image", {
+            inputTokens: 100,
+            outputTokens: 40,
+            totalCost: 0.15,
+            toolCallsCount: 1,
+          });
+          recordUsage(LLM_CALL_TYPE.AGENT_RUN, "openai:gpt-4o-mini", result.usage);
+          await input.onResponse(result.text, { interim: false });
+          return result;
+        },
+      }),
+    });
+
+    await handler.handleIncomingMessage(incoming, {
+      sendResponse: async (text) => { sent.push(text); },
+    });
+
+    // 0.15 LLM alone stays under the default 0.2 threshold; with the image it doesn't.
+    expect(sent).toEqual([
+      "here is your image",
+      "(this message used 1 tool calls, 120 in / 1040 out tokens, and cost $0.2500)",
+    ]);
+
+    await history.close();
+  });
+
   it("persists background memory/tool-summary costs when cost followup delivery fails", async () => {
     const history = createTempHistoryStore(40);
     await history.initialize();
