@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { Usage } from "@earendil-works/pi-ai";
 
 import { SessionLimits, createNudgeDecider } from "../src/agent/session-limits.js";
+import { CostSpan } from "../src/cost/cost-span.js";
+import { LLM_CALL_TYPE } from "../src/cost/llm-call-type.js";
 
 describe("SessionLimits", () => {
   const usage = (input: number, costTotal: number): Usage => ({
@@ -13,45 +15,24 @@ describe("SessionLimits", () => {
     totalTokens: input + 10,
     cost: { input: costTotal, output: 0, cacheRead: 0, cacheWrite: 0, total: costTotal },
   });
-  /** One assistant turn: its LLM call's usage, then the turn boundary. */
+  const spans = new WeakMap<SessionLimits, CostSpan>();
+  const newLimits = (maxContextLength: number, maxCostUsd: number): SessionLimits => {
+    const span = new CostSpan("execute");
+    const limits = new SessionLimits(maxContextLength, maxCostUsd, span);
+    spans.set(limits, span);
+    return limits;
+  };
+  /** One assistant turn, billed as the session factory does it, then the turn boundary. */
   const turn = (limits: SessionLimits, u: Usage | undefined, stopReason: "toolUse" | "stop"): boolean => {
-    if (u) limits.recordUsage(u);
+    if (u) {
+      limits.recordUsage(u);
+      spans.get(limits)!.recordUsage(LLM_CALL_TYPE.AGENT_RUN, "openai:gpt-4o-mini", u);
+    }
     return limits.recordTurnEnd(stopReason);
   };
 
-  it("hands over billed usage since the previous take, without touching the ceilings", () => {
-    const limits = new SessionLimits(100_000, 1.0);
-    turn(limits, usage(1_000, 0.02), "toolUse");
-    // A compaction summarization is an LLM call without a turn boundary.
-    limits.recordUsage(usage(4_000, 0.03));
-
-    const mainRun = limits.takeUsage();
-    expect(mainRun.usage.cost.total).toBeCloseTo(0.05, 5);
-    expect(mainRun.usage.input).toBe(5_000);
-    expect(mainRun.usage.totalTokens).toBe(5_020);
-    expect(mainRun.peakTurnInput).toBe(4_000);
-
-    // A follow-up prompt on the same session gets exactly its own share ...
-    turn(limits, usage(2_000, 0.5), "stop");
-    const followUp = limits.takeUsage();
-    expect(followUp.usage.cost.total).toBeCloseTo(0.5, 5);
-    expect(followUp.usage.input).toBe(2_000);
-    expect(followUp.peakTurnInput).toBe(2_000);
-    // ... while the take already handed out is untouched.
-    expect(mainRun.usage.cost.total).toBeCloseTo(0.05, 5);
-
-    // Nothing new since the last take.
-    expect(limits.takeUsage().usage.cost.total).toBe(0);
-
-    // The ceilings still see the cumulative picture: $0.55 of $1 is near the limit.
-    expect(limits.nearLimit).toBe(false);
-    turn(limits, usage(1_000, 0.3), "stop");
-    expect(limits.nearLimit).toBe(true);
-    expect(limits.reached).toBe(false);
-  });
-
   it("tracks peak (not cumulative) context and cumulative cost", () => {
-    const limits = new SessionLimits(100_000, 1.0);
+    const limits = newLimits(100_000, 1.0);
     turn(limits, usage(60_000, 0.1), "toolUse");
     turn(limits, usage(40_000, 0.1), "toolUse");
     expect(limits.reached).toBe(false);
@@ -63,7 +44,7 @@ describe("SessionLimits", () => {
   });
 
   it("reaches via peak context and reports nearLimit at 80%", () => {
-    const limits = new SessionLimits(100_000, 1.0);
+    const limits = newLimits(100_000, 1.0);
     turn(limits, usage(85_000, 0.01), "stop");
     expect(limits.nearLimit).toBe(true);
     expect(limits.reached).toBe(false);
@@ -72,13 +53,13 @@ describe("SessionLimits", () => {
   });
 
   it("ignores turns without usage", () => {
-    const limits = new SessionLimits(100, 0.01);
+    const limits = newLimits(100, 0.01);
     turn(limits, undefined, "toolUse");
     expect(limits.reached).toBe(false);
   });
 
   it("safety vent: aborts only after 10 post-limit toolUse turns", () => {
-    const limits = new SessionLimits(100_000, 1.0);
+    const limits = newLimits(100_000, 1.0);
     // Not at limit: toolUse turns never arm the vent.
     for (let i = 0; i < 20; i += 1) {
       expect(turn(limits, usage(1_000, 0.001), "toolUse")).toBe(false);
@@ -95,12 +76,12 @@ describe("SessionLimits", () => {
   });
 
   it("bump re-arms the safety vent with a fresh 10-turn window", () => {
-    const limits = new SessionLimits(100_000, 1.0);
+    const limits = newLimits(100_000, 1.0);
     // Reach the limit and burn 9 of the 10 vent turns.
     turn(limits, usage(100_000, 0), "toolUse");
     for (let i = 0; i < 8; i += 1) turn(limits, usage(1_000, 0), "toolUse");
 
-    limits.bump(0, 0); // floored to +10k tokens → unblocked, vent reset
+    limits.bump(); // +10k tokens → unblocked, vent reset
     expect(limits.reached).toBe(false);
 
     // Reaching the ENLARGED ceiling grants a fresh window: turn #1, not #10.
@@ -111,16 +92,18 @@ describe("SessionLimits", () => {
     expect(turn(limits, usage(1_000, 0), "toolUse")).toBe(true);
   });
 
-  it("bump grants headroom above spend that overshot the ceiling", () => {
-    const limits = new SessionLimits(100_000, 1.0);
-    limits.recordToolSpend(1.5); // e.g. an oracle call finishing far past the cap
+  it("counts subagent spend in its cost span, and bump grants headroom above an overshoot", () => {
+    const limits = newLimits(100_000, 1.0);
+    // E.g. an oracle call billed into a child span, finishing far past the cap.
+    const oracle = spans.get(limits)!.createChild(LLM_CALL_TYPE.ORACLE);
+    oracle.recordUsage(LLM_CALL_TYPE.ORACLE, "openai:gpt-4o", usage(1_000, 1.5));
     expect(limits.reached).toBe(true);
 
-    limits.bump(0, 0); // +$0.10 floor on top of the $1.50 spent, not the $1.00 ceiling
+    limits.bump(); // +$0.10 on top of the $1.50 spent, not the $1.00 ceiling
     expect(limits.reached).toBe(false);
-    limits.recordToolSpend(0.09);
+    turn(limits, usage(1_000, 0.09), "stop");
     expect(limits.reached).toBe(false);
-    limits.recordToolSpend(0.02);
+    turn(limits, usage(1_000, 0.02), "stop");
     expect(limits.reached).toBe(true);
   });
 
@@ -128,7 +111,7 @@ describe("SessionLimits", () => {
     const now = 10_000_000;
     vi.useFakeTimers({ now });
     try {
-      const limits = new SessionLimits(100_000, 1.0);
+      const limits = newLimits(100_000, 1.0);
       const tracker = { lastResponseAt: 0, responseCount: 0 };
       const highDecider = createNudgeDecider(limits, now, "high", tracker, undefined, 30);
 
@@ -169,7 +152,7 @@ describe("SessionLimits", () => {
     vi.useFakeTimers({ now });
     try {
       const nudgedAfter = (elapsedSeconds: number, responseCount: number): boolean => createNudgeDecider(
-        new SessionLimits(100_000, 1.0),
+        newLimits(100_000, 1.0),
         0,
         "off",
         { lastResponseAt: now - elapsedSeconds * 1000, responseCount },
@@ -183,22 +166,5 @@ describe("SessionLimits", () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it("bump floors increments at 10% of the original limits", () => {
-    const limits = new SessionLimits(100_000, 1.0);
-    turn(limits, usage(105_000, 0.001), "stop");
-    expect(limits.reached).toBe(true);
-
-    limits.bump(100, 0.001); // tiny → floored to 10_000 tokens / $0.1
-    expect(limits.reached).toBe(false); // 105k < 110k
-
-    limits.bump(50_000, 0.5); // above floor → taken verbatim
-    turn(limits, usage(159_000, 0), "stop");
-    expect(limits.reached).toBe(false); // 159k < 160k
-    // Floors stay anchored to the ORIGINAL limits, not the bumped ones.
-    limits.bump(1, 0);
-    turn(limits, usage(169_000, 0), "stop");
-    expect(limits.reached).toBe(false); // 169k < 170k
   });
 });

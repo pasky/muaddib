@@ -5,7 +5,6 @@ import {
   type Message,
   type StopReason,
   type SystemMessage,
-  type Usage,
 } from "@earendil-works/pi-ai";
 import {
   AgentSession,
@@ -27,7 +26,7 @@ import {
 import { PiAiModelAdapter, type ResolvedPiAiModel } from "../models/pi-ai-model-adapter.js";
 import { piAiModels } from "../models/pi-ai-models.js";
 import type { Logger } from "../app/logging.js";
-import { withCostSpan } from "../cost/cost-span.js";
+import { currentCostSpan, currentLlmCallType, recordUsage } from "../cost/cost-span.js";
 import { safeJson } from "./debug-utils.js";
 import {
   applyAnthropicSystemPromptCacheTiers,
@@ -160,9 +159,9 @@ interface CreateAgentSessionResult {
   getVisionFallbackActivated: () => boolean;
   /** Spec of the overload fallback currently in use, or null while on the primary model. */
   getOverloadFallbackModel: () => string | null;
-  bumpSessionLimits: (tokens: number, costUsd: number) => void;
-  /** Usage billed since the previous take (see `SessionLimits.takeUsage`). */
-  takeUsage: () => { usage: Usage; peakTurnInput: number };
+  bumpSessionLimits: () => void;
+  /** Peak single-call input tokens so far — the actual context window fill. */
+  getPeakContextLength: () => number;
   dispose: () => Promise<void>;
   /** Path to the persisted session JSONL file, or `null` when in-memory. */
   sessionFile: string | null;
@@ -229,31 +228,26 @@ export async function createAgentSessionForInvocation(
 
   // Compute session limits, session start, and nudge state before Agent construction
   // so they can be captured in the transformContext closure.
+  const costSpan = currentCostSpan();
+  if (!costSpan) {
+    throw new Error("Agent sessions must be created inside a cost span.");
+  }
   const limits = new SessionLimits(
     resolveSessionLimit("maxContextLength", input.sessionLimits?.maxContextLength, DEFAULT_MAX_CONTEXT_LENGTH),
     resolveSessionLimit("maxCostUsd", input.sessionLimits?.maxCostUsd, DEFAULT_MAX_COST_USD),
+    costSpan,
   );
   // Every LLM call of the session passes through the stream function: agent
   // turns, auto-retries, and compaction summarizations (pi calls
   // agent.streamFunction for those, and reports no usage for the ones it then
   // rejects, e.g. a summary cut off by stopReason=length). Accounting here is
-  // the only way nothing billed escapes the budget.
+  // the only way nothing billed escapes the budget. It bills into the span the
+  // prompt runs in: a follow-up wrapped in withCostSpan(LLM_CALL_TYPE.X) is
+  // billed as X.
   const streamFn = createTracingStreamFn(logger, llmDebugMaxChars, visionState, input.systemPrompt, (message) => {
     limits.recordUsage(message.usage);
+    recordUsage(currentLlmCallType(), `${message.provider}:${message.model}`, message.usage);
   });
-  // Tools bill their own spend (image generation, subagents) into the cost
-  // span. Running each call in its own child span isolates it from concurrent
-  // tool calls, so it can also count toward this session's cost ceiling.
-  const tools = input.tools.map((tool): AgentTool<any> => ({
-    ...tool,
-    execute: async (...args) => await withCostSpan(`tool:${tool.name}`, {}, async (span) => {
-      try {
-        return await tool.execute(...args);
-      } finally {
-        limits.recordToolSpend(span.totalUsage().cost.total);
-      }
-    }),
-  }));
   const sessionStartTime = Date.now();
   const responseTracker: ResponseTracker = { lastResponseAt: 0, responseCount: 0 };
   // Marks where preloaded content ends and this invocation's own turns begin.
@@ -280,7 +274,7 @@ export async function createAgentSessionForInvocation(
     initialState: {
       model: resolvedModel.model,
       thinkingLevel: input.thinkingLevel ?? "off",
-      tools,
+      tools: input.tools,
     },
     convertToLlm: createSteeredPassiveAwareConvertToLlm(),
     transformContext,
@@ -310,7 +304,7 @@ export async function createAgentSessionForInvocation(
     cwd: process.cwd(),
     resourceLoader,
     modelRuntime,
-    baseToolsOverride: Object.fromEntries(tools.map((tool) => [tool.name, tool])),
+    baseToolsOverride: Object.fromEntries(input.tools.map((tool) => [tool.name, tool])),
   });
 
   // Mirror the session branch (preloaded context, or a resumed session file's
@@ -425,8 +419,8 @@ export async function createAgentSessionForInvocation(
     switchModel,
     getVisionFallbackActivated: () => visionState.activated,
     getOverloadFallbackModel: () => overloadFallbacks[overloadFallbackIndex]?.spec ?? null,
-    takeUsage: () => limits.takeUsage(),
-    bumpSessionLimits: (tokens: number, costUsd: number) => limits.bump(tokens, costUsd),
+    bumpSessionLimits: () => limits.bump(),
+    getPeakContextLength: () => limits.peakContextLength,
     dispose: async () => {
       unsubscribe();
       // session.dispose may have been replaced by an async wrapper (SessionRunner

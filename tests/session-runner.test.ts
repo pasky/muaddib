@@ -2,8 +2,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Usage } from "@earendil-works/pi-ai";
 import { AuthStore } from "../src/auth/auth-store.js";
-import { withCostSpan } from "../src/cost/cost-span.js";
-import { LLM_CALL_TYPE } from "../src/cost/llm-call-type.js";
 import { sumAssistantUsage } from "../src/cost/usage.js";
 
 import type { Mock } from "vitest";
@@ -81,7 +79,6 @@ function makeMockSession(opts: {
     session.prompt.mockImplementation(() => opts.promptImpl!(ctx));
   }
 
-  let takenMessageCount = 0;
   mockCreateAgentSessionForInvocation.mockReturnValue({
     session,
     agent,
@@ -91,14 +88,9 @@ function makeMockSession(opts: {
     getVisionFallbackActivated: () => opts.visionFallbackActivated ?? false,
     getOverloadFallbackModel: () => ctx.overloadFallbackModel,
     bumpSessionLimits: ctx.bumpSessionLimits,
-    // The real factory accumulates this from turn events; the mock derives it
-    // from the scripted messages appended since the previous take, which carry
-    // the same per-turn usage.
-    takeUsage: () => {
-      const taken = sumAssistantUsage(session.messages.slice(takenMessageCount));
-      takenMessageCount = session.messages.length;
-      return taken;
-    },
+    // The real factory tracks this from LLM calls; the mock derives it from
+    // the scripted messages, which carry the same per-turn usage.
+    getPeakContextLength: () => sumAssistantUsage(session.messages).peakTurnInput,
   });
 
   return ctx;
@@ -210,7 +202,6 @@ describe("SessionRunner", () => {
       expect(result.text).toBe("final answer");
       expect(result.iterations).toBe(2);
       expect(result.toolCallsCount).toBe(2);
-      expect(result.usage.totalTokens).toBe(15);
       expect(result.peakTurnInput).toBe(16);
       expect(result.stopReason).toBe("stop");
       expect(ctx.ensureProviderKey).toHaveBeenCalledWith("openai");
@@ -785,32 +776,18 @@ describe("SessionRunner", () => {
     const result = await runner.prompt("hello");
 
     expect(deliveredTexts).toEqual(["Main response."]);
-    expect(result.usage.cost.total).toBeCloseTo(makeUsage(1).cost.total, 6);
 
     // Simulate memory update: reuse the returned session for a follow-up prompt.
     ctx.session.prompt.mockImplementation(async () => { emitAssistantResponse(ctx, "Memory updated.", { usageMultiplier: 3 }); });
-    const { reply, span } = await withCostSpan(LLM_CALL_TYPE.MEMORY_UPDATE, {}, async (span) => ({
-      reply: await result.followUp!("update memory"),
-      span,
-    }));
+    const reply = await result.followUp!("update memory");
 
     expect(reply).toBe("Memory updated.");
     expect(ctx.session.prompt).toHaveBeenLastCalledWith("update memory");
     expect(deliveredTexts).toEqual(["Main response."]);
     const infoArgs = logger.info.mock.calls.map((c: any[]) => c[0]);
     expect(infoArgs).toContain("Suppressing post-response text");
-
-    // The follow-up gets 10% headroom on the main run's budget, and only its
-    // own usage is billed under the caller's cost span.
-    const main = makeUsage(1);
-    expect(ctx.bumpSessionLimits).toHaveBeenCalledWith(
-      Math.ceil((main.input + main.cacheRead + main.cacheWrite) * 0.1),
-      main.cost.total * 0.1,
-    );
-    const entries = span.allEntries();
-    expect(entries).toHaveLength(1);
-    expect(entries[0].callType).toBe(LLM_CALL_TYPE.MEMORY_UPDATE);
-    expect(entries[0].usage.cost.total).toBeCloseTo(makeUsage(3).cost.total, 6);
+    // The follow-up gets headroom past an exhausted session budget.
+    expect(ctx.bumpSessionLimits).toHaveBeenCalled();
   });
 
   it("followUp reports no reply when the follow-up prompt produced no new assistant message", async () => {

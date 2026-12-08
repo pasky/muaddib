@@ -21,7 +21,7 @@ import { Type } from "typebox";
 
 import { getMuaddibHome } from "../../config/paths.js";
 import { getArcSessionRecordsDir } from "../gondolin/fs.js";
-import { recordUsage, withCostSpan } from "../../cost/cost-span.js";
+import { withCostSpan } from "../../cost/cost-span.js";
 import { LLM_CALL_TYPE } from "../../cost/llm-call-type.js";
 import { responseText } from "../message.js";
 import {
@@ -292,7 +292,6 @@ export function createSessionQueryTool(options: ToolContext): MuaddibTool<typeof
             const answer = lastAssistant && lastAssistant !== lastResumed ? responseText(lastAssistant).trim() : "";
             return { answer };
           } finally {
-            recordUsage(LLM_CALL_TYPE.SESSION_QUERY, modelSpec, ctx.takeUsage().usage);
             await session.dispose();
           }
         });

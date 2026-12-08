@@ -3,7 +3,7 @@ import type { StopReason, Usage } from "@earendil-works/pi-ai";
 
 import { isAssistantMessage } from "./message.js";
 import type { Logger } from "../app/logging.js";
-import { accumulateUsage, emptyUsage } from "../cost/usage.js";
+import type { CostSpan } from "../cost/cost-span.js";
 
 /** Mutable response-delivery state — bumped externally when a response is delivered. */
 export interface ResponseTracker {
@@ -35,85 +35,57 @@ export interface InvocationStart {
 }
 
 /**
- * Session budget tracking: billed usage accumulated from every LLM call of the
- * session (agent turns, auto-retries, and compaction summarizations — whether
- * or not pi accepted their result), with peak context length (input +
- * cacheRead + cacheWrite of any single call) and cumulative cost checked
- * against configurable ceilings. The cost ceiling also covers what the
- * session's tools spent (image generation, subagents such as oracle), fed in
- * via `recordToolSpend`.
+ * Session budget tracking: peak context length (input + cacheRead + cacheWrite
+ * of any single LLM call) and cost, checked against configurable ceilings.
+ *
+ * Cost is read from the cost span the session was created in, which every LLM
+ * call of the session records into as it completes (agent turns, auto-retries,
+ * compaction summarizations), and so do its tools (image generation,
+ * subagents such as oracle) — the budget covers exactly what gets billed.
  *
  * Owned by the session factory, which feeds `recordUsage` from the stream
  * function every LLM call passes through; consulted by the nudge policy below.
  * When the budget is exhausted the agent is first nudged (ephemerally) to wrap
  * up, and `recordTurnEnd` arms a safety vent that requests a hard abort if the
  * agent keeps calling tools for 10 more turns past the limit.
- *
- * This is also the source of truth for what the session cost: compaction
- * truncates `session.messages` and its summarization call is never represented
- * there, so summing usage over surviving messages undercounts. Billing reads
- * it through `takeUsage()`, which hands over everything recorded since the
- * previous take — so the main run and each follow-up prompt on the same session
- * get exactly their own share.
  */
 export class SessionLimits {
   private readonly initialMaxContextLength: number;
   private readonly initialMaxCostUsd: number;
   private maxContextLength: number;
   private maxCostUsd: number;
-  private peakContextLength = 0;
-  private cumulativeCost = 0;
+  private peakContext = 0;
   private turnsSinceSoftLimit = 0;
-  private untakenUsage = emptyUsage();
-  private untakenPeakTurnInput = 0;
 
-  constructor(maxContextLength: number, maxCostUsd: number) {
+  constructor(maxContextLength: number, maxCostUsd: number, private readonly costSpan: CostSpan) {
     this.initialMaxContextLength = maxContextLength;
     this.initialMaxCostUsd = maxCostUsd;
     this.maxContextLength = maxContextLength;
     this.maxCostUsd = maxCostUsd;
   }
 
+  /** Peak single-call input tokens — the actual context window fill. */
+  get peakContextLength(): number {
+    return this.peakContext;
+  }
+
+  private get costUsd(): number {
+    return this.costSpan.totalUsage().cost.total;
+  }
+
   /** Either budget ceiling has been hit. */
   get reached(): boolean {
-    return this.peakContextLength >= this.maxContextLength || this.cumulativeCost >= this.maxCostUsd;
+    return this.peakContext >= this.maxContextLength || this.costUsd >= this.maxCostUsd;
   }
 
   /** Within 80% of either ceiling — used to suppress progress nudges. */
   get nearLimit(): boolean {
-    return (
-      this.peakContextLength >= this.maxContextLength * 0.8 ||
-      this.cumulativeCost >= this.maxCostUsd * 0.8
-    );
+    return this.peakContext >= this.maxContextLength * 0.8 || this.costUsd >= this.maxCostUsd * 0.8;
   }
 
-  /**
-   * Hand over everything billed since the previous take (or since the start)
-   * and start a fresh tally. The limit ceilings are unaffected.
-   */
-  takeUsage(): { usage: Usage; peakTurnInput: number } {
-    const taken = { usage: this.untakenUsage, peakTurnInput: this.untakenPeakTurnInput };
-    this.untakenUsage = emptyUsage();
-    this.untakenPeakTurnInput = 0;
-    return taken;
-  }
-
-  /** Record one LLM call's billed usage. */
+  /** Record one LLM call's context length. */
   recordUsage(usage: Usage): void {
-    const turnContext = usage.input + usage.cacheRead + usage.cacheWrite;
-    this.peakContextLength = Math.max(this.peakContextLength, turnContext);
-    this.cumulativeCost += usage.cost.total;
-    accumulateUsage(this.untakenUsage, usage);
-    this.untakenPeakTurnInput = Math.max(this.untakenPeakTurnInput, turnContext);
-  }
-
-  /**
-   * Count a tool's spend toward the cost ceiling. Unlike `recordUsage`, it is
-   * not handed over by `takeUsage`: the tool billed it into the cost span
-   * itself.
-   */
-  recordToolSpend(costUsd: number): void {
-    this.cumulativeCost += costUsd;
+    this.peakContext = Math.max(this.peakContext, usage.input + usage.cacheRead + usage.cacheWrite);
   }
 
   /**
@@ -128,18 +100,16 @@ export class SessionLimits {
   }
 
   /**
-   * Raise the ceilings mid-session (e.g. user-approved extension). Increments
-   * are floored at 10% of the ORIGINAL configured limits so a tiny bump still
-   * meaningfully unblocks the session, and apply on top of what was already
-   * used when that overshot the ceiling (a single subagent tool call can).
-   * Re-arms the safety vent: the extended budget grants a fresh 10-turn window
-   * if the new ceiling is reached again.
+   * Raise the ceilings mid-session (e.g. for a follow-up prompt) by 10% of the
+   * ORIGINAL configured limits, on top of what was already used when that
+   * overshot the ceiling (a single subagent tool call can). Re-arms the safety
+   * vent: the extended budget grants a fresh 10-turn window if the new ceiling
+   * is reached again.
    */
-  bump(tokens: number, costUsd: number): void {
-    this.maxContextLength = Math.max(this.maxContextLength, this.peakContextLength) +
-      Math.max(tokens, Math.ceil(this.initialMaxContextLength * 0.1));
-    this.maxCostUsd = Math.max(this.maxCostUsd, this.cumulativeCost) +
-      Math.max(costUsd, this.initialMaxCostUsd * 0.1);
+  bump(): void {
+    this.maxContextLength = Math.max(this.maxContextLength, this.peakContext) +
+      Math.ceil(this.initialMaxContextLength * 0.1);
+    this.maxCostUsd = Math.max(this.maxCostUsd, this.costUsd) + this.initialMaxCostUsd * 0.1;
     this.turnsSinceSoftLimit = 0;
   }
 }

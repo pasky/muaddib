@@ -31,6 +31,7 @@
 import { Type } from "typebox";
 
 import { AuthStore } from "../src/auth/auth-store.js";
+import { withCostSpan } from "../src/cost/cost-span.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -80,7 +81,7 @@ function getMessageText(m: unknown): string {
 describe("internal nudge ephemerality", () => {
   beforeEach(() => resetStreamMock(mockState));
 
-  it("nudge appears in LLM context but not in session.messages after two toolUse turns", async () => {
+  it("nudge appears in LLM context but not in session.messages after two toolUse turns", () => withCostSpan("execute", {}, async () => {
     const TOOL_NAME = "ping";
     const META_REMINDER = "Stay focused on the task at hand.";
 
@@ -172,5 +173,5 @@ describe("internal nudge ephemerality", () => {
       .filter((entry) => entry.type === "message")
       .map((entry) => getMessageText((entry as { message: unknown }).message));
     expect(branchTexts).toContain("earlier channel line");
-  }, 15_000);
+  }), 15_000);
 });

@@ -94,8 +94,13 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
 
 import { createAgentSessionForInvocation } from "../src/agent/session-factory.js";
 import { applyAnthropicSystemPromptCacheTiers } from "../src/agent/system-prompt.js";
-import { recordUsage, withCostSpan } from "../src/cost/cost-span.js";
+import { recordUsage, withCostSpan, type CostSpan } from "../src/cost/cost-span.js";
 import { LLM_CALL_TYPE } from "../src/cost/llm-call-type.js";
+
+/** Agent sessions must be created inside a cost span; their LLM calls bill into it. */
+function inCostSpan<T>(fn: (span: CostSpan) => Promise<T>): Promise<T> {
+  return withCostSpan("execute", {}, fn);
+}
 
 // ── helpers for transformContext unit tests ──
 
@@ -202,7 +207,7 @@ describe("createAgentSessionForInvocation", () => {
     mockState.appendModelChange.mockClear();
   });
 
-  it("converts context messages and preserves provider/model metadata", async () => {
+  it("converts context messages and preserves provider/model metadata", () => inCostSpan(async () => {
     const resolved = {
       spec: { provider: "openai", modelId: "gpt-4o-mini" },
       model: { provider: "openai", id: "gpt-4o-mini", api: "responses" },
@@ -225,9 +230,9 @@ describe("createAgentSessionForInvocation", () => {
     expect(messages.length).toBe(2);
     expect(messages[0].role).toBe("user");
     expect(messages[1].role).toBe("assistant");
-  });
+  }));
 
-  it("persists context messages as session entries so compaction can summarize them", async () => {
+  it("persists context messages as session entries so compaction can summarize them", () => inCostSpan(async () => {
     await createAgentSessionForInvocation({
       model: "openai:gpt-4o-mini",
       systemPrompt: { mode: "system" },
@@ -246,9 +251,9 @@ describe("createAgentSessionForInvocation", () => {
     expect(mockState.appendMessage).toHaveBeenCalledTimes(2);
     expect((mockState.appendMessage.mock.calls[0][0] as any).content).toBe("hello");
     expect((mockState.appendMessage.mock.calls[1][0] as any).content).toBe("world");
-  });
+  }));
 
-  it("accumulates billed usage from turn events", async () => {
+  it("bills each LLM call into the prompt's cost span, under its call type and the model called", () => inCostSpan(async (span) => {
     const ctx = await createAgentSessionForInvocation({
       model: "openai:gpt-4o-mini",
       systemPrompt: { mode: "system" },
@@ -259,22 +264,31 @@ describe("createAgentSessionForInvocation", () => {
     });
     const session = mockState.sessions[0];
 
-    const turnEnd = (input: number, cost: number) => emitTurn(session, {
+    const turnEnd = (input: number, cost: number, model = "gpt-4o-mini") => emitTurn(session, {
       type: "turn_end",
-      message: { role: "assistant", content: [], stopReason: "stop", usage: mockUsage(input, 0, 0, cost) },
+      message: {
+        role: "assistant", content: [], stopReason: "stop", provider: "openai", model, usage: mockUsage(input, 0, 0, cost),
+      },
       toolResults: [],
     });
 
     await turnEnd(1_000, 0.02);
     await turnEnd(4_000, 0.03);
+    await turnEnd(2_000, 0.04, "gpt-4o"); // e.g. after switching to a fallback model
+    await withCostSpan(LLM_CALL_TYPE.MEMORY_UPDATE, {}, () => turnEnd(3_000, 0.01));
 
-    const summary = ctx.takeUsage();
-    expect(summary.usage.cost.total).toBeCloseTo(0.05, 5);
-    expect(summary.usage.input).toBe(5_000);
-    expect(summary.peakTurnInput).toBe(4_000);
-  });
+    const entries = span.allEntries().map((entry) => ({
+      callType: entry.callType, model: entry.model, input: entry.usage.input, cost: entry.usage.cost.total,
+    }));
+    expect(entries).toEqual([
+      { callType: "agent_run", model: "openai:gpt-4o-mini", input: 5_000, cost: expect.closeTo(0.05, 5) },
+      { callType: "agent_run", model: "openai:gpt-4o", input: 2_000, cost: 0.04 },
+      { callType: "memory_update", model: "openai:gpt-4o-mini", input: 3_000, cost: 0.01 },
+    ]);
+    expect(ctx.getPeakContextLength()).toBe(4_000);
+  }));
 
-  it("rejects malformed session limits instead of silently defaulting them", async () => {
+  it("rejects malformed session limits instead of silently defaulting them", () => inCostSpan(async () => {
     const create = (sessionLimits: unknown) => createAgentSessionForInvocation({
       model: "openai:gpt-4o-mini",
       systemPrompt: { mode: "system" },
@@ -290,9 +304,9 @@ describe("createAgentSessionForInvocation", () => {
     await expect(create({ maxCostUsd: "2" })).rejects.toThrow('sessionLimits.maxCostUsd must be a finite number > 0, got "2".');
     await expect(create({ maxContextLength: 0 })).rejects.toThrow("sessionLimits.maxContextLength must be a finite number > 0, got 0.");
     await expect(create({ maxCostUsd: 2 })).resolves.toBeDefined();
-  });
+  }));
 
-  it("imposes no context ceiling by default — only cost limits the session", async () => {
+  it("imposes no context ceiling by default — only cost limits the session", () => inCostSpan(async () => {
     const ctx = await createAgentSessionForInvocation({
       model: "openai:gpt-4o-mini",
       systemPrompt: { mode: "system" },
@@ -319,9 +333,9 @@ describe("createAgentSessionForInvocation", () => {
     });
 
     expect(hasMetaInLast(await transform(toolUseContext()))).toBe(false);
-  });
+  }));
 
-  it("counts invocation turns from the preloaded-context boundary, and survives compaction rewriting it", async () => {
+  it("counts invocation turns from the preloaded-context boundary, and survives compaction rewriting it", () => inCostSpan(async () => {
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const ctx = await createAgentSessionForInvocation({
       model: "openai:gpt-4o-mini",
@@ -372,9 +386,9 @@ describe("createAgentSessionForInvocation", () => {
     const outAfter = await transform(compacted);
     expect(hasMetaInLast(outAfter)).toBe(true);
     expect((outAfter.at(-1) as any).content[0].text).toContain("<status>");
-  });
+  }));
 
-  it("pins the verbatim system prompt as the sole leading system message of every request", async () => {
+  it("pins the verbatim system prompt as the sole leading system message of every request", () => inCostSpan(async () => {
     const ctx = await createAgentSessionForInvocation({
       model: "openai:gpt-4o-mini",
       systemPrompt: { mode: "You are muaddib." },
@@ -396,9 +410,9 @@ describe("createAgentSessionForInvocation", () => {
 
     expect(out.map((m: any) => m.role)).toEqual(["system", "user", "user"]);
     expect(out[0]).toEqual({ role: "system", content: "You are muaddib.", toolsAdded: [tool], timestamp: 5 });
-  });
+  }));
 
-  it("validates provider key via ensureProviderKey", async () => {
+  it("validates provider key via ensureProviderKey", () => inCostSpan(async () => {
     const authStorage = {
       getApiKey: vi.fn(async (provider: string) => `${provider}-key`),
       getModelRuntime: vi.fn(async () => ({})),
@@ -419,9 +433,9 @@ describe("createAgentSessionForInvocation", () => {
     await ctx.ensureProviderKey("openai");
 
     expect(authStorage.getApiKey).toHaveBeenCalledWith("openai");
-  });
+  }));
 
-  it("activates vision fallback model on image tool output and enforces session-limit abort", async () => {
+  it("activates vision fallback model on image tool output and enforces session-limit abort", () => inCostSpan(async () => {
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const visionModel = {
       provider: "anthropic",
@@ -544,7 +558,7 @@ describe("createAgentSessionForInvocation", () => {
       toolResults: [],
     });
     expect(agent.steer).not.toHaveBeenCalled();
-  });
+  }));
 
   describe("overloadFallbackModels", () => {
     const modelFor = (spec: string) => {
@@ -569,7 +583,7 @@ describe("createAgentSessionForInvocation", () => {
       ...extra,
     });
 
-    it("walks the chain on pi auto-retries, one model per retry, persisting each switch", async () => {
+    it("walks the chain on pi auto-retries, one model per retry, persisting each switch", () => inCostSpan(async () => {
       const log = logger();
       const ctx = await create({ sessionFile: "/tmp/does-not-matter.jsonl", contextMessages: [], logger: log });
       const session = mockState.sessions[0];
@@ -591,9 +605,9 @@ describe("createAgentSessionForInvocation", () => {
       session.emit({ ...retry, attempt: 3 });
       expect(agent.state.model).toEqual(modelFor("anthropic:claude-sonnet-4").model);
       expect(ctx.getOverloadFallbackModel()).toBe("anthropic:claude-sonnet-4");
-    });
+    }));
 
-    it("leaves a refusal fallback's transient errors to pi's plain retry", async () => {
+    it("leaves a refusal fallback's transient errors to pi's plain retry", () => inCostSpan(async () => {
       const ctx = await create();
       const refusalModel = modelFor("deepseek:deepseek-v4-pro");
       ctx.switchModel(refusalModel as any);
@@ -601,9 +615,9 @@ describe("createAgentSessionForInvocation", () => {
       mockState.sessions[0].emit(retry);
       expect((ctx.agent as any).state.model).toBe(refusalModel.model);
       expect(ctx.getOverloadFallbackModel()).toBeNull();
-    });
+    }));
 
-    it("never switches away from an activated vision fallback", async () => {
+    it("never switches away from an activated vision fallback", () => inCostSpan(async () => {
       const ctx = await create({ visionFallbackModel: "anthropic:claude-opus-5" });
       const session = mockState.sessions[0];
       session.emit({ type: "tool_execution_end", isError: false, result: { nested: [{ kind: "image" }] } });
@@ -612,10 +626,10 @@ describe("createAgentSessionForInvocation", () => {
       session.emit(retry);
       expect((ctx.agent as any).state.model).toEqual(modelFor("anthropic:claude-opus-5").model);
       expect(ctx.getOverloadFallbackModel()).toBeNull();
-    });
+    }));
   });
 
-  it("triggers soft limit on cost threshold via transformContext", async () => {
+  it("triggers soft limit on cost threshold via transformContext", () => inCostSpan(async () => {
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const ctx = await createAgentSessionForInvocation({
       model: "openai:gpt-4o-mini",
@@ -666,45 +680,28 @@ describe("createAgentSessionForInvocation", () => {
     const out2 = await transform(toolUseContext());
     expect(hasMetaInLast(out2)).toBe(true);
     expect((out2.at(-1) as any).content[0].text).toContain("session limit");
-  });
+  }));
 
-  it("counts tool-side spend (e.g. generate_image) toward maxCostUsd without double-billing it", async () => {
-    const imageTool = {
-      name: "generate_image",
-      label: "Generate image",
-      description: "draws",
-      parameters: {},
-      execute: async () => {
-        recordUsage(LLM_CALL_TYPE.GENERATE_IMAGE, "openrouter:google/gemini-nano-banana-3", mockUsage(20, 0, 0, 0.06));
-        return { content: [{ type: "text", text: "Generated image" }], details: {} };
-      },
-    };
-
-    await withCostSpan("execute", {}, async (runSpan) => {
-      const ctx = await createAgentSessionForInvocation({
-        model: "openai:gpt-4o-mini",
-        systemPrompt: { mode: "system" },
-        tools: [imageTool as any],
-        authStorage: fakeAuthStore(),
-        modelAdapter: defaultModelAdapter,
-        sessionLimits: { maxContextLength: 1_000_000, maxCostUsd: 0.05 },
-      });
-      const transform = await getTransform(ctx);
-      expect(hasMetaInLast(await transform(toolUseContext()))).toBe(false);
-
-      const tool = (ctx.agent as any).config.initialState.tools[0];
-      await tool.execute("t1", {}, undefined, undefined);
-
-      const out = await transform(toolUseContext());
-      expect((out.at(-1) as any).content[0].text).toContain("session limit");
-      // Billing is unchanged: the image is in the run's cost span, not the
-      // session's own LLM usage.
-      expect(runSpan.totalUsage().cost.total).toBe(0.06);
-      expect(ctx.takeUsage().usage.cost.total).toBe(0);
+  it("counts everything billed in its cost span toward maxCostUsd, e.g. tool spend", () => inCostSpan(async () => {
+    const ctx = await createAgentSessionForInvocation({
+      model: "openai:gpt-4o-mini",
+      systemPrompt: { mode: "system" },
+      tools: [],
+      authStorage: fakeAuthStore(),
+      modelAdapter: defaultModelAdapter,
+      sessionLimits: { maxContextLength: 1_000_000, maxCostUsd: 0.05 },
     });
-  });
+    const transform = await getTransform(ctx);
+    expect(hasMetaInLast(await transform(toolUseContext()))).toBe(false);
 
-  it("streamFn uses original model when vision fallback is not activated", async () => {
+    // As the generate_image tool does from within the session's prompt.
+    recordUsage(LLM_CALL_TYPE.GENERATE_IMAGE, "openrouter:google/gemini-nano-banana-3", mockUsage(20, 0, 0, 0.06));
+
+    const out = await transform(toolUseContext());
+    expect((out.at(-1) as any).content[0].text).toContain("session limit");
+  }));
+
+  it("streamFn uses original model when vision fallback is not activated", () => inCostSpan(async () => {
     const resolve = vi.fn(() => ({
       spec: { provider: "openai", modelId: "gpt-4o-mini" },
       model: { provider: "openai", id: "gpt-4o-mini", api: "responses" },
@@ -726,9 +723,9 @@ describe("createAgentSessionForInvocation", () => {
     expect(mockState.streamSimpleMock).toHaveBeenCalledTimes(1);
     expect(mockState.streamSimpleMock.mock.calls[0][0]).toBe(originalModel);
     expect(ctx.getVisionFallbackActivated()).toBe(false);
-  });
+  }));
 
-  it("transformContext injects metaReminder on first turn, after toolUse, but not after stop or at session limit", async () => {
+  it("transformContext injects metaReminder on first turn, after toolUse, but not after stop or at session limit", () => inCostSpan(async () => {
     const REMINDER = "Stay focused on the quest.";
     const ctx = await createAgentSessionForInvocation({
       model: "openai:gpt-4o-mini",
@@ -772,9 +769,9 @@ describe("createAgentSessionForInvocation", () => {
     const afterTurn2 = toolUseContext(1); // 2 assistant turns
     const out2 = await transform(afterTurn2);
     expect(hasMetaInLast(out2)).toBe(true);
-  });
+  }));
 
-  it("transformContext replaces regular nudges with session-limit message when limit is reached", async () => {
+  it("transformContext replaces regular nudges with session-limit message when limit is reached", () => inCostSpan(async () => {
     const REMINDER = "Stay focused on the quest.";
     const ctx = await createAgentSessionForInvocation({
       model: "openai:gpt-4o-mini",
@@ -808,9 +805,9 @@ describe("createAgentSessionForInvocation", () => {
     const text = (out.at(-1) as any).content[0].text;
     expect(text).toContain("session limit");
     expect(text).not.toContain(REMINDER);
-  });
+  }));
 
-  it("transformContext does NOT inject on first turn when no metaReminder is set", async () => {
+  it("transformContext does NOT inject on first turn when no metaReminder is set", () => inCostSpan(async () => {
     const ctx = await createAgentSessionForInvocation({
       model: "openai:gpt-4o-mini",
       systemPrompt: { mode: "system" },
@@ -826,9 +823,9 @@ describe("createAgentSessionForInvocation", () => {
     const outFirst = await transform(firstCall);
     expect(hasMetaInLast(outFirst)).toBe(false);
     expect(outFirst).toHaveLength(firstCall.length);
-  });
+  }));
 
-  it("transformContext injects both reminder and progress nudge when threshold elapsed", async () => {
+  it("transformContext injects both reminder and progress nudge when threshold elapsed", () => inCostSpan(async () => {
     const ctx = await createAgentSessionForInvocation({
       model: "openai:gpt-4o-mini",
       systemPrompt: { mode: "system" },
@@ -846,9 +843,9 @@ describe("createAgentSessionForInvocation", () => {
     const text = (out.at(-1) as any).content[0].text as string;
     expect(text).toContain("Stay focused.");
     expect(text).toContain("brief");
-  });
+  }));
 
-  it("transformContext nudges are ephemeral: each call is independent and does not accumulate", async () => {
+  it("transformContext nudges are ephemeral: each call is independent and does not accumulate", () => inCostSpan(async () => {
     const ctx = await createAgentSessionForInvocation({
       model: "openai:gpt-4o-mini",
       systemPrompt: { mode: "system" },
@@ -879,9 +876,9 @@ describe("createAgentSessionForInvocation", () => {
     // agent.hasQueuedMessages is never consulted — the queue guard is gone
     const agent = ctx.agent as any;
     expect(agent.hasQueuedMessages).not.toHaveBeenCalled();
-  });
+  }));
 
-  it("does not inject progress nudge after a non-tool assistant turn", async () => {
+  it("does not inject progress nudge after a non-tool assistant turn", () => inCostSpan(async () => {
     await createAgentSessionForInvocation({
       model: "openai:gpt-4o-mini",
       systemPrompt: { mode: "system" },
@@ -907,9 +904,9 @@ describe("createAgentSessionForInvocation", () => {
     });
 
     expect(agent.steer).not.toHaveBeenCalled();
-  });
+  }));
 
-  it("transformContext injects initial progress nudge on turn 0/1 with high reasoning until first report, not on turn 2", async () => {
+  it("transformContext injects initial progress nudge on turn 0/1 with high reasoning until first report, not on turn 2", () => inCostSpan(async () => {
     const ctx = await createAgentSessionForInvocation({
       model: "openai:gpt-4o-mini",
       systemPrompt: { mode: "system" },
@@ -946,9 +943,9 @@ describe("createAgentSessionForInvocation", () => {
     const out1AfterReport = await transform(afterTurn1);
     expect(hasMetaInLast(out1AfterReport)).toBe(false);
     expect(out1AfterReport).toHaveLength(afterTurn1.length);
-  });
+  }));
 
-  it("suppresses progress nudge near session limit (80% of token budget)", async () => {
+  it("suppresses progress nudge near session limit (80% of token budget)", () => inCostSpan(async () => {
     const ctx = await createAgentSessionForInvocation({
       model: "openai:gpt-4o-mini",
       systemPrompt: { mode: "system" },
@@ -981,9 +978,9 @@ describe("createAgentSessionForInvocation", () => {
     // Should only have metaReminder-less nudge (no progress nudge since near limit)
     // With no metaReminder set, no nudge at all
     expect(hasMetaInLast(out)).toBe(false);
-  });
+  }));
 
-  it("transformContext injects progress nudge with text output instruction", async () => {
+  it("transformContext injects progress nudge with text output instruction", () => inCostSpan(async () => {
     const ctx = await createAgentSessionForInvocation({
       model: "openai:gpt-4o-mini",
       systemPrompt: { mode: "system" },
@@ -998,9 +995,9 @@ describe("createAgentSessionForInvocation", () => {
     const out = await transform(toolUseContext());
     expect(hasMetaInLast(out)).toBe(true);
     expect((out.at(-1) as any).content[0].text).toContain("brief");
-  });
+  }));
 
-  it("resets progress nudge debounce when responseTracker is bumped", async () => {
+  it("resets progress nudge debounce when responseTracker is bumped", () => inCostSpan(async () => {
     const ctx = await createAgentSessionForInvocation({
       model: "openai:gpt-4o-mini",
       systemPrompt: { mode: "system" },
@@ -1019,9 +1016,9 @@ describe("createAgentSessionForInvocation", () => {
     // Elapsed since last response ~0s < 1s threshold → no progress nudge
     const out = await transform(toolUseContext());
     expect(hasMetaInLast(out)).toBe(false);
-  });
+  }));
 
-  it("does not inject metaReminder when not configured", async () => {
+  it("does not inject metaReminder when not configured", () => inCostSpan(async () => {
     await createAgentSessionForInvocation({
       model: "openai:gpt-4o-mini",
       systemPrompt: { mode: "system" },
@@ -1044,9 +1041,9 @@ describe("createAgentSessionForInvocation", () => {
       toolResults: [{ role: "toolResult" }],
     });
     expect(agent.steer).not.toHaveBeenCalled();
-  });
+  }));
 
-  it("bumpSessionLimits increases both token and cost limits", async () => {
+  it("bumpSessionLimits extends the ceilings past an exhausted limit", () => inCostSpan(async () => {
     const ctx = await createAgentSessionForInvocation({
       model: "openai:gpt-4o-mini",
       systemPrompt: { mode: "system" },
@@ -1076,70 +1073,12 @@ describe("createAgentSessionForInvocation", () => {
     expect(hasMetaInLast(out1)).toBe(true);
     expect((out1.at(-1) as any).content[0].text).toContain("session limit");
 
-    // Bump limits
-    ctx.bumpSessionLimits(10_000, 0.10);
+    ctx.bumpSessionLimits();
 
-    // After bump: maxContextLength=max(5000, peak 6000)+10000=16000 → no limit nudge
+    // After bump: maxContextLength=max(5000, peak 6000)+500=6500 → no limit nudge
     const out2 = await transform(toolUseContext());
     expect(hasMetaInLast(out2)).toBe(false);
-  });
-
-  it("bumpSessionLimits floors at 10% of initial configured limit", async () => {
-    // maxContextLength=100000, maxCostUsd=1.0 → floor is 10000 tokens, $0.10
-    const ctx = await createAgentSessionForInvocation({
-      model: "openai:gpt-4o-mini",
-      systemPrompt: { mode: "system" },
-      tools: [],
-      authStorage: fakeAuthStore(),
-      modelAdapter: defaultModelAdapter,
-      sessionLimits: { maxContextLength: 100_000, maxCostUsd: 1.0 },
-    });
-
-    const session = mockState.sessions[0];
-    const transform = await getTransform(ctx);
-
-    // Peak context = 95k — just under the limit
-    await emitTurn(session, {
-      type: "turn_end",
-      message: {
-        role: "assistant",
-        content: [{ type: "toolCall", id: "t1", name: "web_search", arguments: {} }],
-        stopReason: "toolUse",
-        usage: mockUsage(95_000, 0, 0, 0.95),
-      },
-      toolResults: [],
-    });
-
-    // Limit reached (95k >= 100k? No, 95k < 100k) — actually not reached yet
-    const outBefore = await transform(toolUseContext());
-    expect(hasMetaInLast(outBefore)).toBe(false);
-
-    // Now push peak to 105k → exceeds 100k limit
-    await emitTurn(session, {
-      type: "turn_end",
-      message: {
-        role: "assistant",
-        content: [{ type: "toolCall", id: "t2", name: "web_search", arguments: {} }],
-        stopReason: "toolUse",
-        usage: mockUsage(105_000, 0, 0, 0.10),
-      },
-      toolResults: [],
-    });
-
-    // Limit reached → transformContext injects session-limit nudge
-    const outAfter = await transform(toolUseContext());
-    expect(hasMetaInLast(outAfter)).toBe(true);
-    expect((outAfter.at(-1) as any).content[0].text).toContain("session limit");
-
-    // Bump with tiny values — should be floored to 10% of limit
-    ctx.bumpSessionLimits(100, 0.001);
-    // After bump: maxContextLength should be 100000 + max(100, 10000) = 110000
-    // After bump: maxCostUsd should be 1.0 + max(0.001, 0.1) = 1.1
-
-    // Peak is still 105k < 110k → no limit nudge
-    const outBumped = await transform(toolUseContext());
-    expect(hasMetaInLast(outBumped)).toBe(false);
-  });
+  }));
 });
 
 describe("Anthropic system prompt cache tiers", () => {
@@ -1152,7 +1091,7 @@ describe("Anthropic system prompt cache tiers", () => {
     messages: [{ role: "user", content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral" } }] }],
   });
 
-  it("splits the system block into 1h mode, 5m arc, uncached run parts on Anthropic requests", async () => {
+  it("splits the system block into 1h mode, 5m arc, uncached run parts on Anthropic requests", () => inCostSpan(async () => {
     const payload = piAiPayload([{ type: "text", text: joined, cache_control: { type: "ephemeral" } }]);
     const otherPayload = piAiPayload([{ type: "text", text: joined, cache_control: { type: "ephemeral" } }]);
     const streamWithPayload = (model: any, _context: unknown, options: any) => {
@@ -1184,7 +1123,7 @@ describe("Anthropic system prompt cache tiers", () => {
     expect(payload.tools[1]).toEqual({ name: "read", cache_control: { type: "ephemeral", ttl: "1h" } });
     expect(payload.messages[0]!.content[0]!.cache_control).toEqual({ type: "ephemeral" });
     expect(otherPayload).toEqual(piAiPayload([{ type: "text", text: joined, cache_control: { type: "ephemeral" } }]));
-  });
+  }));
 
   it("drops the breakpoint on a preceding OAuth identity block to stay within four breakpoints", () => {
     const identity = { type: "text", text: "You are Claude Code, Anthropic's official CLI for Claude.", cache_control: { type: "ephemeral" } };

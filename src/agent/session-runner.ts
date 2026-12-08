@@ -2,7 +2,7 @@ import { type Agent, type AgentMessage, type AgentTool, type ThinkingLevel } fro
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 
 import type { AuthStore } from "../auth/auth-store.js";
-import type { AssistantMessage, Message, Usage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 
 import { extractStatus, extractThinking, isAssistantMessage, isNullSentinel, isTextContent, isToolCall, responseText } from "./message.js";
 import { REFUSAL_ERROR_PREFIX, detectRefusalErrorSignal, detectRefusalSignal } from "./refusal-detection.js";
@@ -17,8 +17,6 @@ import { compactJson, safeJson, truncateForDebug } from "./debug-utils.js";
 import type { SystemPromptParts } from "./system-prompt.js";
 import type { ToolSet } from "./tools/types.js";
 import type { SessionLimitsConfig } from "../config/muaddib-config.js";
-import { currentCostSpan, recordUsage } from "../cost/cost-span.js";
-import { LLM_CALL_TYPE, isLlmCallType } from "../cost/llm-call-type.js";
 import { capThinkingLevel } from "./thinking-levels.js";
 
 const DEFAULT_EMPTY_COMPLETION_RETRY_PROMPT =
@@ -93,7 +91,6 @@ export interface PromptOptions {
 export interface PromptResult {
   text: string;
   stopReason: string;
-  usage: Usage;
   /** Peak single-turn input tokens (input + cacheRead + cacheWrite) — represents actual context window fill. */
   peakTurnInput: number;
   iterations?: number;
@@ -112,8 +109,8 @@ export interface PromptResult {
    * Run an internal follow-up prompt (memory update, tool summary) on the
    * finished session. Nothing it produces is delivered via onResponse; its
    * usage is recorded under the current cost span (so wrap the call in
-   * `withCostSpan(LLM_CALL_TYPE.X)`), and the budget is extended by 10% of the
-   * main run so the follow-up is not starved by an exhausted session limit.
+   * `withCostSpan(LLM_CALL_TYPE.X)`), and the session limits are extended
+   * (see `SessionLimits.bump`) so the follow-up is not starved by them.
    * Resolves to the follow-up's reply text, or null if it produced none.
    * `maxThinkingLevel` lowers the session's thinking level for this and any
    * later follow-up, unless that would invalidate the provider prompt cache.
@@ -227,8 +224,6 @@ export class SessionRunner {
     };
 
     let sessionReturned = false;
-    let usageRecorded = false;
-    let promptAttempted = false;
     try {
       this.options.onAgentCreated?.(agent);
       let iterations = 0;
@@ -391,7 +386,6 @@ export class SessionRunner {
       // finally cleanup instead of leaking the freshly created session.
       const primaryProvider = (await this.modelAdapter.resolve(this.model)).spec.provider;
       await sessionCtx.ensureProviderKey(primaryProvider);
-      promptAttempted = true;
 
       const refusalFallbackModel = await this.promptWithRefusalFallback(
         session,
@@ -490,16 +484,11 @@ export class SessionRunner {
         throw pendingResponseError;
       }
 
-      const usageSummary = sessionCtx.takeUsage();
-      const callType = resolveCurrentLlmCallType();
-      recordUsage(callType, this.model, usageSummary.usage);
-      usageRecorded = true;
-
       sessionReturned = true;
       return {
         text,
         stopReason: lastAssistant?.stopReason ?? "stop",
-        ...usageSummary,
+        peakTurnInput: sessionCtx.getPeakContextLength(),
         iterations,
         toolCallsCount,
         visionFallbackActivated: sessionCtx.getVisionFallbackActivated(),
@@ -519,30 +508,17 @@ export class SessionRunner {
               session.setThinkingLevel(capped);
             }
           }
-          const mainUsage = usageSummary.usage;
-          sessionCtx.bumpSessionLimits(
-            Math.ceil((mainUsage.input + mainUsage.cacheRead + mainUsage.cacheWrite) * 0.1),
-            mainUsage.cost.total * 0.1,
-          );
+          sessionCtx.bumpSessionLimits();
           // Identify the reply by message identity, not by list offset: pi may
           // auto-compact at the start of this prompt (a long main run is exactly
           // what pushes context past the threshold), rewriting session.messages.
           const before = findLastAssistantMessage(session.messages);
-          try {
-            await session.prompt(followUpPrompt);
-          } finally {
-            recordUsage(resolveCurrentLlmCallType(), this.model, sessionCtx.takeUsage().usage);
-          }
+          await session.prompt(followUpPrompt);
           const reply = findLastAssistantMessage(session.messages);
           return reply && reply !== before ? responseText(reply).trim() || null : null;
         },
       };
     } finally {
-      // Only account usage when the preflight passed — a failed key check made
-      // no LLM calls.
-      if (!usageRecorded && promptAttempted) {
-        recordUsage(resolveCurrentLlmCallType(), this.model, sessionCtx.takeUsage().usage);
-      }
       // Error-path safety: if the session is never returned (exception before
       // return), run the full wrapped dispose (unsubscribe + toolSet.dispose +
       // AgentSession.dispose).  On the success path it is deferred — the
@@ -732,13 +708,6 @@ function isPotentialFinalAssistantMessage(message: unknown): boolean {
   const stopReason = String(msg.stopReason ?? "");
   if (stopReason === "tool_use" || stopReason === "toolUse") return false;
   return !msg.content.some((block) => isToolCall(block));
-}
-
-function resolveCurrentLlmCallType() {
-  const spanName = currentCostSpan()?.name;
-  return spanName && isLlmCallType(spanName)
-    ? spanName
-    : LLM_CALL_TYPE.AGENT_RUN;
 }
 
 function renderMessageForDebug(message: unknown, maxChars: number): Record<string, unknown> {

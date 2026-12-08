@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { AuthStore } from "../src/auth/auth-store.js";
+import { withCostSpan } from "../src/cost/cost-span.js";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -170,7 +171,7 @@ describe("findSessionFileById", () => {
 });
 
 describe("session_query prompt-cache prefix guarantee", () => {
-  it("sends a follow-up whose systemPrompt + tools + stored messages are byte-identical to what the original session ended with", async () => {
+  it("sends a follow-up whose systemPrompt + tools + stored messages are byte-identical to what the original session ended with", () => withCostSpan("execute", {}, async () => {
     const arc = "testsrv##chan";
     const slug = "abcabc12";
     const dir = join(muaddibHome, "arcs", arc, "session-records", `session-${slug}`);
@@ -306,7 +307,7 @@ describe("session_query prompt-cache prefix guarantee", () => {
       followUpReq.messages.slice(0, persistedAtEndOfPhase1.length),
     );
     expect(followUpStart).toBe(originalEnd);
-  });
+  }));
   it("resumes a pre-0.86 session record (no system message entries) with the stored prompt and tools", async () => {
     // Session records written before pi 0.86 carry the prompt and tools only
     // in muaddib's custom entries; the transcript has no system messages.

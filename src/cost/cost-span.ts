@@ -4,7 +4,7 @@ import type { Usage } from "@earendil-works/pi-ai";
 
 import { cloneUsage, emptyUsage, accumulateUsage } from "./usage.js";
 import type { ChatHistoryStore } from "../history/chat-history-store.js";
-import type { LlmCallType } from "./llm-call-type.js";
+import { LLM_CALL_TYPE, isLlmCallType, type LlmCallType } from "./llm-call-type.js";
 import type { UserCostLedger } from "./user-cost-ledger.js";
 
 export interface CostSpanAttributes {
@@ -61,12 +61,14 @@ export class CostSpan {
     return child;
   }
 
+  /** Accumulates per (callType, model), so a session's many LLM calls make one entry. */
   recordUsage(callType: LlmCallType, model: string, usage: Usage): void {
-    this.rawEntries.push({
-      callType,
-      model,
-      usage: cloneUsage(usage),
-    });
+    const existing = this.rawEntries.find((entry) => entry.callType === callType && entry.model === model);
+    if (existing) {
+      accumulateUsage(existing.usage, usage);
+    } else {
+      this.rawEntries.push({ callType, model, usage: cloneUsage(usage) });
+    }
   }
 
   entries(): CostEntry[] {
@@ -97,6 +99,12 @@ export class CostSpan {
 
 export function currentCostSpan(): CostSpan | null {
   return costSpanStorage.getStore() ?? null;
+}
+
+/** Call type for an agent session's LLM calls: the enclosing span's, if it names one. */
+export function currentLlmCallType(): LlmCallType {
+  const spanName = currentCostSpan()?.name;
+  return spanName && isLlmCallType(spanName) ? spanName : LLM_CALL_TYPE.AGENT_RUN;
 }
 
 export async function withCostSpan<T>(

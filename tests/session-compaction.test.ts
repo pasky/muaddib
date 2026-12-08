@@ -214,7 +214,6 @@ describe("auto-compaction", () => {
       const mainSummarizations = summarizationCalls();
       const expectedMainCost =
         TOOL_TURN_COST * TOOL_TURNS + SUMMARIZATION_COST * mainSummarizations + FINAL_ANSWER_COST;
-      expect(result.usage.cost.total).toBeCloseTo(expectedMainCost, 5);
       expect(result.peakTurnInput).toBe(THRESHOLD_TURN_TOKENS);
       expect(mainSpan.allEntries().map((e) => [e.callType, e.usage.cost.total])).toEqual([
         [LLM_CALL_TYPE.AGENT_RUN, expect.closeTo(expectedMainCost, 5)],
@@ -258,9 +257,12 @@ describe("auto-compaction", () => {
     const logger = makeLogger();
     const runner = makeRunner(logger, []);
 
-    const result = await runner.prompt("what happened?", {
-      contextMessages: [{ role: "user", content: CHANNEL_LINE, timestamp: 0 }],
-    });
+    const { result, span } = await withCostSpan(LLM_CALL_TYPE.AGENT_RUN, {}, async (span) => ({
+      result: await runner.prompt("what happened?", {
+        contextMessages: [{ role: "user", content: CHANNEL_LINE, timestamp: 0 }],
+      }),
+      span,
+    }));
     try {
       // Every attempt failed (and pi keeps retrying before each turn) ...
       const attempts = summarizationCalls();
@@ -272,7 +274,7 @@ describe("auto-compaction", () => {
       // ... and every attempt was paid for. pi's compaction_end reports no
       // usage for a rejected summary; only the stream function sees it.
       const expectedCost = TOOL_TURN_COST * TOOL_TURNS + SUMMARIZATION_COST * attempts + FINAL_ANSWER_COST;
-      expect(result.usage.cost.total).toBeCloseTo(expectedCost, 5);
+      expect(span.totalUsage().cost.total).toBeCloseTo(expectedCost, 5);
     } finally {
       await result.session!.dispose();
     }
