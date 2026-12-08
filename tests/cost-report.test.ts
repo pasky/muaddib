@@ -82,15 +82,12 @@ describe("scripts/cost-report.sh", () => {
           outTok: 20,
         }),
         JSON.stringify({ ts: runB, n: "bob", r: "user", m: "MuaddibLLM: run b", run: runB }),
+        // One run, billed in rows below the threshold that together exceed it.
         JSON.stringify({
-          ts: `${today}T10:05:10.000Z`,
-          n: "MuaddibLLM",
-          r: "assistant",
-          m: "bob: done",
-          run: runB,
-          cost: 0.7,
-          inTok: 120,
-          outTok: 30,
+          ts: `${today}T10:05:10.000Z`, run: runB, call: "agent_run", model: "openai:gpt-4o", cost: 0.15, inTok: 120, outTok: 30,
+        }),
+        JSON.stringify({
+          ts: `${today}T10:05:10.000Z`, run: runB, call: "generate_image", model: "openrouter:x", cost: 0.15, inTok: 20, outTok: 1000,
         }),
       ].join("\n") + "\n",
       "utf-8",
@@ -111,6 +108,6 @@ describe("scripts/cost-report.sh", () => {
     const expensiveLines = expensiveSection.split("\n").filter((line) => line.startsWith("$"));
     expect(expensiveLines).toHaveLength(2);
     expect(expensiveSection).toContain("alice");
-    expect(expensiveSection).toContain("bob");
+    expect(expensiveLines[1]).toMatch(/^\$0\.3000 +bob +.* 140 in\/1030 out/);
   });
 });

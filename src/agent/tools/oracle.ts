@@ -163,19 +163,23 @@ export function createDefaultOracleExecutor(
 
     let result: PromptResult | undefined;
     try {
-      result = await withCostSpan(LLM_CALL_TYPE.ORACLE, { arc: options.arc }, async () => await runner.prompt(query, {
-        contextMessages: invocation?.conversationContext,
-        thinkingLevel,
-      }));
-      logger.info(`${ORACLE_LOG_SEPARATOR} Oracle response: ${result.text.slice(0, 500)}...`);
-      const toolSummary = await generateToolSummaryFromSession({
-        result,
-        tools: oracleToolSet.tools,
-        logger,
-        sessionQueryId: oracleSessionQueryId,
-        arc: options.arc,
+      // The tool summary follow-up stays inside the oracle's span: the oracle
+      // session's limits read their cost from it.
+      return await withCostSpan(LLM_CALL_TYPE.ORACLE, { arc: options.arc }, async () => {
+        result = await runner.prompt(query, {
+          contextMessages: invocation?.conversationContext,
+          thinkingLevel,
+        });
+        logger.info(`${ORACLE_LOG_SEPARATOR} Oracle response: ${result.text.slice(0, 500)}...`);
+        const toolSummary = await generateToolSummaryFromSession({
+          result,
+          tools: oracleToolSet.tools,
+          logger,
+          sessionQueryId: oracleSessionQueryId,
+          arc: options.arc,
+        });
+        return toolSummary ? `${result.text}\n\n${toolSummary}` : result.text;
       });
-      return toolSummary ? `${result.text}\n\n${toolSummary}` : result.text;
     } catch (error) {
       const message = stringifyError(error);
       const refusalReason = extractRefusalReason(message);

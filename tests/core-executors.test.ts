@@ -13,7 +13,7 @@ import {
   isUrlTrustedInArc,
   recordNetworkTrustEvent,
 } from "../src/agent/network-boundary.js";
-import { recordUsage, withCostSpan } from "../src/cost/cost-span.js";
+import { currentCostSpan, recordUsage, withCostSpan } from "../src/cost/cost-span.js";
 import { LLM_CALL_TYPE } from "../src/cost/llm-call-type.js";
 import { PiAiModelAdapter } from "../src/models/pi-ai-model-adapter.js";
 import { resetWebRateLimiters, jinaRetryConfig } from "../src/agent/tools/web.js";
@@ -318,7 +318,7 @@ describe("oracle executor with invocation context", () => {
     // oracle and deep_research are excluded to prevent recursion
   });
 
-  it("appends nested tool summary generated under a TOOL_SUMMARY cost span", async () => {
+  it("appends nested tool summary generated under a TOOL_SUMMARY cost span within the oracle's", async () => {
     const sessionMessages: any[] = [
       {
         role: "toolResult",
@@ -328,8 +328,11 @@ describe("oracle executor with invocation context", () => {
         content: [{ type: "text", text: "Search results" }],
       },
     ];
-    // The runner's followUp records its usage under the current cost span.
+    // The runner's followUp records its usage under the current cost span,
+    // which must sit within the oracle's: the oracle session's limits read it.
+    let summaryParentSpan: string | undefined;
     const followUp = vi.fn(async () => {
+      summaryParentSpan = currentCostSpan()?.parent?.name;
       recordUsage(LLM_CALL_TYPE.TOOL_SUMMARY, "openai:gpt-4o-mini", {
         input: 3,
         output: 2,
@@ -386,6 +389,7 @@ describe("oracle executor with invocation context", () => {
     });
 
     expect(output).toBe("oracle answer\n\nUsed web_search for current references.");
+    expect(summaryParentSpan).toBe(LLM_CALL_TYPE.ORACLE);
     expect(followUp).toHaveBeenCalledWith(expect.stringContaining("web_search"), { maxThinkingLevel: "low" });
     expect(followUp).toHaveBeenCalledWith(expect.stringContaining("Use session_query id `session-parent/oracle-"), { maxThinkingLevel: "low" });
   });

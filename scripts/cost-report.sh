@@ -148,6 +148,9 @@ jq -s --argjson threshold "$COST_THRESHOLD" --slurpfile triggers "$TRIGFILE" '
   # Build lookup: (arc, run) -> triggering nick
   ($triggers | map({key: "\(.arc)|\(.run)", value: .n}) |
     from_entries) as $trig_lookup |
+  # A run is billed in several rows (per call type and model): sum them first.
+  group_by("\(.arc)|\(.run // .ts)") |
+  map(.[0] + {cost: (map(.cost) | add), inTok: (map(.inTok // 0) | add), outTok: (map(.outTok // 0) | add)}) |
   [.[] | select(.cost > $threshold)] |
   [.[] | . + {
     trig_nick: (if .run then ($trig_lookup["\(.arc)|\(.run)"] // .n // "?") else (.n // "?") end),
