@@ -130,12 +130,16 @@ export class SessionLimits {
   /**
    * Raise the ceilings mid-session (e.g. user-approved extension). Increments
    * are floored at 10% of the ORIGINAL configured limits so a tiny bump still
-   * meaningfully unblocks the session. Re-arms the safety vent: the extended
-   * budget grants a fresh 10-turn window if the new ceiling is reached again.
+   * meaningfully unblocks the session, and apply on top of what was already
+   * used when that overshot the ceiling (a single subagent tool call can).
+   * Re-arms the safety vent: the extended budget grants a fresh 10-turn window
+   * if the new ceiling is reached again.
    */
   bump(tokens: number, costUsd: number): void {
-    this.maxContextLength += Math.max(tokens, Math.ceil(this.initialMaxContextLength * 0.1));
-    this.maxCostUsd += Math.max(costUsd, this.initialMaxCostUsd * 0.1);
+    this.maxContextLength = Math.max(this.maxContextLength, this.peakContextLength) +
+      Math.max(tokens, Math.ceil(this.initialMaxContextLength * 0.1));
+    this.maxCostUsd = Math.max(this.maxCostUsd, this.cumulativeCost) +
+      Math.max(costUsd, this.initialMaxCostUsd * 0.1);
     this.turnsSinceSoftLimit = 0;
   }
 }

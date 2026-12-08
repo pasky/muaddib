@@ -111,6 +111,19 @@ describe("SessionLimits", () => {
     expect(turn(limits, usage(1_000, 0), "toolUse")).toBe(true);
   });
 
+  it("bump grants headroom above spend that overshot the ceiling", () => {
+    const limits = new SessionLimits(100_000, 1.0);
+    limits.recordToolSpend(1.5); // e.g. an oracle call finishing far past the cap
+    expect(limits.reached).toBe(true);
+
+    limits.bump(0, 0); // +$0.10 floor on top of the $1.50 spent, not the $1.00 ceiling
+    expect(limits.reached).toBe(false);
+    limits.recordToolSpend(0.09);
+    expect(limits.reached).toBe(false);
+    limits.recordToolSpend(0.02);
+    expect(limits.reached).toBe(true);
+  });
+
   it("progress nudge splits initial ack (turn 0/1) from strict follow-up updates", () => {
     const now = 10_000_000;
     vi.useFakeTimers({ now });

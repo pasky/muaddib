@@ -108,6 +108,10 @@ export interface CommandRunnerFactoryInput {
   finalTurnOnly?: boolean;
 }
 
+/**
+ * The runner must record its usage into the active cost span, as SessionRunner
+ * does: that span, not `PromptResult.usage`, is what gets billed and reported.
+ */
 export type CommandRunnerFactory = (input: CommandRunnerFactoryInput) => {
   prompt(prompt: string, options?: PromptOptions): Promise<PromptResult>;
 };
@@ -720,8 +724,8 @@ export class CommandExecutor {
         run: triggerTs,
         userCostLedger: this.userCostLedger,
       },
-      async () => {
-        const { usage, peakTurnInput } = await this.invokeAndPostProcess(
+      async (runSpan) => {
+        const { peakTurnInput } = await this.invokeAndPostProcess(
           runner, message, queryLine, runnerContext, toolSet.tools, {
             reasoningEffort: resolvedRuntime.reasoningEffort,
             visionModel: resolvedRuntime.visionModel ?? undefined,
@@ -752,8 +756,9 @@ export class CommandExecutor {
           triggerTs,
         );
 
-        // Log the completed agent run with cost/context stats.
-        const costStr = `$${usage.cost.total.toFixed(4)}`;
+        // Log the completed agent run with cost/context stats — read now, so
+        // the memory update and tool summary billed since the followup count.
+        const costStr = `$${runSpan.totalUsage().cost.total.toFixed(4)}`;
         let ctxStr = peakTurnInput > 0 ? `${Math.round(peakTurnInput / 1000)}k` : "?";
         if (peakTurnInput > 0) {
           try {

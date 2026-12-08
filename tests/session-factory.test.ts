@@ -1079,7 +1079,7 @@ describe("createAgentSessionForInvocation", () => {
     // Bump limits
     ctx.bumpSessionLimits(10_000, 0.10);
 
-    // After bump: maxContextLength=5000+10000=15000 > peak=6000 → no limit nudge
+    // After bump: maxContextLength=max(5000, peak 6000)+10000=16000 → no limit nudge
     const out2 = await transform(toolUseContext());
     expect(hasMetaInLast(out2)).toBe(false);
   });
