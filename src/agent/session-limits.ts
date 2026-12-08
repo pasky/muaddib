@@ -39,7 +39,9 @@ export interface InvocationStart {
  * session (agent turns, auto-retries, and compaction summarizations — whether
  * or not pi accepted their result), with peak context length (input +
  * cacheRead + cacheWrite of any single call) and cumulative cost checked
- * against configurable ceilings.
+ * against configurable ceilings. The cost ceiling also covers what the
+ * session's tools spent (image generation, subagents such as oracle), fed in
+ * via `recordToolSpend`.
  *
  * Owned by the session factory, which feeds `recordUsage` from the stream
  * function every LLM call passes through; consulted by the nudge policy below.
@@ -103,6 +105,15 @@ export class SessionLimits {
     this.cumulativeCost += usage.cost.total;
     accumulateUsage(this.untakenUsage, usage);
     this.untakenPeakTurnInput = Math.max(this.untakenPeakTurnInput, turnContext);
+  }
+
+  /**
+   * Count a tool's spend toward the cost ceiling. Unlike `recordUsage`, it is
+   * not handed over by `takeUsage`: the tool billed it into the cost span
+   * itself.
+   */
+  recordToolSpend(costUsd: number): void {
+    this.cumulativeCost += costUsd;
   }
 
   /**

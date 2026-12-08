@@ -94,6 +94,8 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
 
 import { createAgentSessionForInvocation } from "../src/agent/session-factory.js";
 import { applyAnthropicSystemPromptCacheTiers } from "../src/agent/system-prompt.js";
+import { recordUsage, withCostSpan } from "../src/cost/cost-span.js";
+import { LLM_CALL_TYPE } from "../src/cost/llm-call-type.js";
 
 // ── helpers for transformContext unit tests ──
 
@@ -664,6 +666,42 @@ describe("createAgentSessionForInvocation", () => {
     const out2 = await transform(toolUseContext());
     expect(hasMetaInLast(out2)).toBe(true);
     expect((out2.at(-1) as any).content[0].text).toContain("session limit");
+  });
+
+  it("counts tool-side spend (e.g. generate_image) toward maxCostUsd without double-billing it", async () => {
+    const imageTool = {
+      name: "generate_image",
+      label: "Generate image",
+      description: "draws",
+      parameters: {},
+      execute: async () => {
+        recordUsage(LLM_CALL_TYPE.GENERATE_IMAGE, "openrouter:google/gemini-nano-banana-3", mockUsage(20, 0, 0, 0.06));
+        return { content: [{ type: "text", text: "Generated image" }], details: {} };
+      },
+    };
+
+    await withCostSpan("execute", {}, async (runSpan) => {
+      const ctx = await createAgentSessionForInvocation({
+        model: "openai:gpt-4o-mini",
+        systemPrompt: { mode: "system" },
+        tools: [imageTool as any],
+        authStorage: fakeAuthStore(),
+        modelAdapter: defaultModelAdapter,
+        sessionLimits: { maxContextLength: 1_000_000, maxCostUsd: 0.05 },
+      });
+      const transform = await getTransform(ctx);
+      expect(hasMetaInLast(await transform(toolUseContext()))).toBe(false);
+
+      const tool = (ctx.agent as any).config.initialState.tools[0];
+      await tool.execute("t1", {}, undefined, undefined);
+
+      const out = await transform(toolUseContext());
+      expect((out.at(-1) as any).content[0].text).toContain("session limit");
+      // Billing is unchanged: the image is in the run's cost span, not the
+      // session's own LLM usage.
+      expect(runSpan.totalUsage().cost.total).toBe(0.06);
+      expect(ctx.takeUsage().usage.cost.total).toBe(0);
+    });
   });
 
   it("streamFn uses original model when vision fallback is not activated", async () => {

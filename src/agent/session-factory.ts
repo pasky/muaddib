@@ -27,6 +27,7 @@ import {
 import { PiAiModelAdapter, type ResolvedPiAiModel } from "../models/pi-ai-model-adapter.js";
 import { piAiModels } from "../models/pi-ai-models.js";
 import type { Logger } from "../app/logging.js";
+import { withCostSpan } from "../cost/cost-span.js";
 import { safeJson } from "./debug-utils.js";
 import {
   applyAnthropicSystemPromptCacheTiers,
@@ -240,6 +241,19 @@ export async function createAgentSessionForInvocation(
   const streamFn = createTracingStreamFn(logger, llmDebugMaxChars, visionState, input.systemPrompt, (message) => {
     limits.recordUsage(message.usage);
   });
+  // Tools bill their own spend (image generation, subagents) into the cost
+  // span. Running each call in its own child span isolates it from concurrent
+  // tool calls, so it can also count toward this session's cost ceiling.
+  const tools = input.tools.map((tool): AgentTool<any> => ({
+    ...tool,
+    execute: async (...args) => await withCostSpan(`tool:${tool.name}`, {}, async (span) => {
+      try {
+        return await tool.execute(...args);
+      } finally {
+        limits.recordToolSpend(span.totalUsage().cost.total);
+      }
+    }),
+  }));
   const sessionStartTime = Date.now();
   const responseTracker: ResponseTracker = { lastResponseAt: 0, responseCount: 0 };
   // Marks where preloaded content ends and this invocation's own turns begin.
@@ -266,7 +280,7 @@ export async function createAgentSessionForInvocation(
     initialState: {
       model: resolvedModel.model,
       thinkingLevel: input.thinkingLevel ?? "off",
-      tools: input.tools,
+      tools,
     },
     convertToLlm: createSteeredPassiveAwareConvertToLlm(),
     transformContext,
@@ -296,7 +310,7 @@ export async function createAgentSessionForInvocation(
     cwd: process.cwd(),
     resourceLoader,
     modelRuntime,
-    baseToolsOverride: Object.fromEntries(input.tools.map((tool) => [tool.name, tool])),
+    baseToolsOverride: Object.fromEntries(tools.map((tool) => [tool.name, tool])),
   });
 
   // Mirror the session branch (preloaded context, or a resumed session file's
