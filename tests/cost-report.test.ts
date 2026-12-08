@@ -109,5 +109,7 @@ describe("scripts/cost-report.sh", () => {
     expect(expensiveLines).toHaveLength(2);
     expect(expensiveSection).toContain("alice");
     expect(expensiveLines[1]).toMatch(/^\$0\.3000 +bob +.* 140 in\/1030 out/);
+    // Three ledger rows, two runs.
+    expect(result.stdout).toMatch(/^libera##test +\$ *0\.9000 +2 /m);
   });
 });

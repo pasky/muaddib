@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 
 import { PiAiModelAdapter } from "../../models/pi-ai-model-adapter.js";
-import { SessionRunner } from "../session-runner.js";
+import { SessionRunner, type PromptResult } from "../session-runner.js";
 import type { MuaddibTool, ToolContext, ToolSet } from "./types.js";
 import type { Message } from "@earendil-works/pi-ai";
 import type { RunnerLogger } from "../session-factory.js";
@@ -126,8 +126,9 @@ export function createDefaultDeepResearchExecutor(
 
     logger.info(`${DEEP_RESEARCH_LOG_SEPARATOR} DEEP RESEARCH: ${query.slice(0, 500)}...`);
 
+    let result: PromptResult | undefined;
     try {
-      const result = await withCostSpan(LLM_CALL_TYPE.DEEP_RESEARCH, { arc: options.arc }, async () => await runner.prompt(query, {
+      result = await withCostSpan(LLM_CALL_TYPE.DEEP_RESEARCH, { arc: options.arc }, async () => await runner.prompt(query, {
         contextMessages: invocation?.conversationContext,
         thinkingLevel: "low",
       }));
@@ -141,6 +142,8 @@ export function createDefaultDeepResearchExecutor(
       }
       logger.info(`${DEEP_RESEARCH_LOG_SEPARATOR} Deep research failed: ${message}`);
       throw error;
+    } finally {
+      await result?.session?.dispose();
     }
   };
 }

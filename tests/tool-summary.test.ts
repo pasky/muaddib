@@ -35,7 +35,6 @@ describe("generateToolSummaryFromSession", () => {
       result: {
         text: "ok",
         stopReason: "stop",
-        usage: {} as any,
       } as any,
       tools: [{ name: "web_search", persistType: "summary" }] as any,
       logger,
@@ -52,7 +51,6 @@ describe("generateToolSummaryFromSession", () => {
       result: {
         text: "ok",
         stopReason: "stop",
-        usage: {} as any,
         followUp,
         session: sessionWith([
           {
@@ -107,7 +105,6 @@ describe("generateToolSummaryFromSession", () => {
         result: {
           text: "ok",
           stopReason: "stop",
-          usage: {} as any,
           followUp,
           // Compaction has truncated the live message list; the tool results
           // only survive in the session branch, and that must be enough.
@@ -137,7 +134,6 @@ describe("generateToolSummaryFromSession", () => {
       result: {
         text: "ok",
         stopReason: "stop",
-        usage: {} as any,
         followUp: vi.fn(async () => {
           throw new Error("boom");
         }),

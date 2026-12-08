@@ -68,37 +68,37 @@ jq -s '
     total_cost: (map(.cost // 0) | add),
     input_tokens: (map(.inTok // 0) | add),
     output_tokens: (map(.outTok // 0) | add),
-    calls: length
+    runs: (map("\(.arc)|\(.run // .ts)") | unique | length)
   }
 ' "$TMPFILE" | jq -r '
-  "total_cost     input_tokens   output_tokens  calls",
-  "-----------    ------------   -------------  -----",
-  "\("$" + (.total_cost | . * 100 | round / 100 | tostring))          \(.input_tokens)          \(.output_tokens)           \(.calls)"
+  "total_cost     input_tokens   output_tokens  runs",
+  "-----------    ------------   -------------  ----",
+  "\("$" + (.total_cost | . * 100 | round / 100 | tostring))          \(.input_tokens)          \(.output_tokens)           \(.runs)"
 '
 
 echo
 echo "--- Per Channel ---"
 echo
-printf "%-30s  %10s  %6s  %12s  %12s\n" "channel" "cost" "calls" "input_tok" "output_tok"
-printf "%-30s  %10s  %6s  %12s  %12s\n" "-------" "----" "-----" "---------" "----------"
+printf "%-30s  %10s  %6s  %12s  %12s\n" "channel" "cost" "runs" "input_tok" "output_tok"
+printf "%-30s  %10s  %6s  %12s  %12s\n" "-------" "----" "----" "---------" "----------"
 jq -s '
   group_by(.arc) | map({
     arc: .[0].arc,
     cost: (map(.cost // 0) | add),
-    calls: length,
+    runs: (map("\(.arc)|\(.run // .ts)") | unique | length),
     inTok: (map(.inTok // 0) | add),
     outTok: (map(.outTok // 0) | add)
   }) | sort_by(-.cost)[] |
-  [.arc, .cost, .calls, .inTok, .outTok] | @tsv
-' -r "$TMPFILE" | while IFS=$'\t' read -r arc cost calls inTok outTok; do
-  printf "%-30s  \$%9.4f  %6s  %12s  %12s\n" "$arc" "$cost" "$calls" "$inTok" "$outTok"
+  [.arc, .cost, .runs, .inTok, .outTok] | @tsv
+' -r "$TMPFILE" | while IFS=$'\t' read -r arc cost runs inTok outTok; do
+  printf "%-30s  \$%9.4f  %6s  %12s  %12s\n" "$arc" "$cost" "$runs" "$inTok" "$outTok"
 done
 
 echo
 echo "--- Per User (total across channels) ---"
 echo
-printf "%-18s  %10s  %6s  %12s  %12s  %s\n" "user" "cost" "calls" "input_tok" "output_tok" "channels"
-printf "%-18s  %10s  %6s  %12s  %12s  %s\n" "----" "----" "-----" "---------" "----------" "--------"
+printf "%-18s  %10s  %6s  %12s  %12s  %s\n" "user" "cost" "runs" "input_tok" "output_tok" "channels"
+printf "%-18s  %10s  %6s  %12s  %12s  %s\n" "----" "----" "----" "---------" "----------" "--------"
 jq -s --slurpfile triggers "$TRIGFILE" '
   # Build lookup: (arc, run) -> triggering nick
   ($triggers | map({key: "\(.arc)|\(.run)", value: .n}) |
@@ -111,31 +111,31 @@ jq -s --slurpfile triggers "$TRIGFILE" '
   group_by(.resolved_nick) | map({
     nick: .[0].resolved_nick,
     cost: (map(.cost // 0) | add),
-    calls: length,
+    runs: (map("\(.arc)|\(.run // .ts)") | unique | length),
     inTok: (map(.inTok // 0) | add),
     outTok: (map(.outTok // 0) | add),
     channels: ([.[].arc] | unique | join(","))
   }) | sort_by(-.cost)[] |
-  [.nick, .cost, .calls, .inTok, .outTok, .channels] | @tsv
-' -r "$TMPFILE" | while IFS=$'\t' read -r nick cost calls inTok outTok channels; do
-  printf "%-18s  \$%9.4f  %6s  %12s  %12s  %s\n" "$nick" "$cost" "$calls" "$inTok" "$outTok" "$channels"
+  [.nick, .cost, .runs, .inTok, .outTok, .channels] | @tsv
+' -r "$TMPFILE" | while IFS=$'\t' read -r nick cost runs inTok outTok channels; do
+  printf "%-18s  \$%9.4f  %6s  %12s  %12s  %s\n" "$nick" "$cost" "$runs" "$inTok" "$outTok" "$channels"
 done
 
 echo
 echo "--- Daily Trend ---"
 echo
-printf "%-12s  %10s  %6s\n" "day" "cost" "calls"
-printf "%-12s  %10s  %6s\n" "---" "----" "-----"
+printf "%-12s  %10s  %6s\n" "day" "cost" "runs"
+printf "%-12s  %10s  %6s\n" "---" "----" "----"
 jq -s '
   [.[] | . + {day: (.ts[:10])}] |
   group_by(.day) | map({
     day: .[0].day,
     cost: (map(.cost // 0) | add),
-    calls: length
+    runs: (map("\(.arc)|\(.run // .ts)") | unique | length)
   }) | sort_by(.day)[] |
-  [.day, .cost, .calls] | @tsv
-' -r "$TMPFILE" | while IFS=$'\t' read -r day cost calls; do
-  printf "%-12s  \$%9.4f  %6s\n" "$day" "$cost" "$calls"
+  [.day, .cost, .runs] | @tsv
+' -r "$TMPFILE" | while IFS=$'\t' read -r day cost runs; do
+  printf "%-12s  \$%9.4f  %6s\n" "$day" "$cost" "$runs"
 done
 
 echo

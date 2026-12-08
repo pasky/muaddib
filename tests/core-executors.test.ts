@@ -274,7 +274,7 @@ describe("oracle executor with invocation context", () => {
   });
 
   it("reuses the parent tool set working directory and filters excluded tools", async () => {
-    oracleMock.promptFn.mockResolvedValue({ text: "oracle answer", stopReason: "stop", usage: {} });
+    oracleMock.promptFn.mockResolvedValue({ text: "oracle answer", stopReason: "stop" });
 
     const parentDispose = vi.fn();
     const getToolSet = vi.fn(() => ({
@@ -347,14 +347,6 @@ describe("oracle executor with invocation context", () => {
     oracleMock.promptFn.mockResolvedValue({
       text: "oracle answer",
       stopReason: "stop",
-      usage: {
-        input: 10,
-        output: 5,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 15,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.1 },
-      },
       followUp,
       session: {
         messages: sessionMessages,
@@ -395,7 +387,7 @@ describe("oracle executor with invocation context", () => {
   });
 
   it("passes conversation context and configured thinkingLevel to SessionRunner.prompt", async () => {
-    oracleMock.promptFn.mockResolvedValue({ text: "deep answer", stopReason: "stop", usage: {} });
+    oracleMock.promptFn.mockResolvedValue({ text: "deep answer", stopReason: "stop" });
 
     const context = [
       { role: "user" as const, content: "earlier message" },
@@ -419,7 +411,7 @@ describe("oracle executor with invocation context", () => {
   });
 
   it("passes configured session limits to the subagent session verbatim", async () => {
-    oracleMock.promptFn.mockResolvedValue({ text: "answer", stopReason: "stop", usage: {} });
+    oracleMock.promptFn.mockResolvedValue({ text: "answer", stopReason: "stop" });
     const invocation = {
       conversationContext: [],
       getToolSet: () => ({ tools: [], dispose: undefined }),
@@ -459,7 +451,7 @@ describe("oracle executor with invocation context", () => {
   });
 
   it("logs CONSULTING ORACLE on entry and Oracle response on success", async () => {
-    oracleMock.promptFn.mockResolvedValue({ text: "sage wisdom", stopReason: "stop", usage: {} });
+    oracleMock.promptFn.mockResolvedValue({ text: "sage wisdom", stopReason: "stop" });
 
     const infoLog = vi.fn();
     const logger = { info: infoLog, debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -543,7 +535,6 @@ describe("oracle executor with invocation context", () => {
     oracleMock.promptFn.mockResolvedValue({
       text: "Your prompt was flagged for possible cybersecurity risk by OpenAI; here is why...",
       stopReason: "stop",
-      usage: {},
     });
 
     const executor = createDefaultOracleExecutor(
@@ -558,7 +549,7 @@ describe("oracle executor with invocation context", () => {
   });
 
   it("works without invocation context (zero tools, no conversation context)", async () => {
-    oracleMock.promptFn.mockResolvedValue({ text: "bare answer", stopReason: "stop", usage: {} });
+    oracleMock.promptFn.mockResolvedValue({ text: "bare answer", stopReason: "stop" });
 
     const logger = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
 
@@ -577,7 +568,7 @@ describe("oracle executor with invocation context", () => {
   });
 
   it("passes logger to SessionRunner for nested LLM I/O visibility", async () => {
-    oracleMock.promptFn.mockResolvedValue({ text: "ok", stopReason: "stop", usage: {} });
+    oracleMock.promptFn.mockResolvedValue({ text: "ok", stopReason: "stop" });
 
     const logger = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
 
@@ -593,7 +584,7 @@ describe("oracle executor with invocation context", () => {
 
   it("disposes the session returned by SessionRunner on success", async () => {
     const disposeFn = vi.fn();
-    oracleMock.promptFn.mockResolvedValue({ text: "ok", stopReason: "stop", usage: {}, session: { dispose: disposeFn } });
+    oracleMock.promptFn.mockResolvedValue({ text: "ok", stopReason: "stop", session: { dispose: disposeFn } });
 
     const executor = createDefaultOracleExecutor(
       { toolsConfig: { oracle: { model: "openai:gpt-4o-mini" } }, logger: { info: vi.fn() } },
@@ -618,10 +609,10 @@ describe("oracle executor with invocation context", () => {
   });
 });
 
-describe("deep research executor tool set", () => {
+describe("deep research executor", () => {
   beforeEach(() => {
     oracleMock.capturedOptions = undefined;
-    oracleMock.promptFn = vi.fn().mockResolvedValue({ text: "research answer", stopReason: "stop", usage: {} });
+    oracleMock.promptFn = vi.fn().mockResolvedValue({ text: "research answer", stopReason: "stop" });
   });
 
   async function deepResearchToolNames(urlAllowRegexes: string[]): Promise<string[]> {
@@ -645,6 +636,13 @@ describe("deep research executor tool set", () => {
   it("keeps request_network_access under targeted allow rules", async () => {
     expect(await deepResearchToolNames(["^https://pypi\\.org/.*$"]))
       .toEqual(["web_search", "visit_webpage", "request_network_access"]);
+  });
+
+  it("disposes the session returned by SessionRunner", async () => {
+    const disposeFn = vi.fn();
+    oracleMock.promptFn.mockResolvedValue({ text: "research answer", stopReason: "stop", session: { dispose: disposeFn } });
+    await deepResearchToolNames([".*"]);
+    expect(disposeFn).toHaveBeenCalledOnce();
   });
 });
 
