@@ -186,7 +186,7 @@
               "!a": {
                 "autoReduceContext": true,
                 "reasoningEffort": "high",
-                "model": "anthropic:claude-opus-5-5",
+                "model": "openai:gpt-6.3-astra",
                 "refusalFallbackModels": ["openrouter:google/gemini-4-neon", "anthropic:claude-opus-5", "openrouter:moonshotai/kimi-k3"]
               }
             }
