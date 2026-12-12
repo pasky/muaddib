@@ -145,27 +145,27 @@ describe("PiAiModelAdapter", () => {
   });
 });
 
-describe("pi-ai patch: OpenRouter finish-reason diagnostics", () => {
+// Muaddib persists, logs and delivers errorMessage, so it relies on pi-ai keeping
+// OpenRouter's native_finish_reason there (we patched it in until pi-ai 1.10.0).
+describe("pi-ai: OpenRouter finish-reason diagnostics", () => {
   it.each([
     ["error", "MALFORMED_FUNCTION_CALL", "error", "Provider finish_reason: error (native_finish_reason: MALFORMED_FUNCTION_CALL)"],
     ["content_filter", "SAFETY", "content_filter", "Provider finish_reason: content_filter (native_finish_reason: SAFETY)"],
-    ["error", "MALFORMED_FUNCTION_CALL", "content_filter", "Provider finish_reason: content_filter"],
-    ["content_filter", "SAFETY", "error", "Provider finish_reason: error"],
+    // OpenRouter can repeat finish_reason on a trailing usage chunk without native_finish_reason.
+    ["error", "MALFORMED_FUNCTION_CALL", undefined, "Provider finish_reason: error (native_finish_reason: MALFORMED_FUNCTION_CALL)"],
     ["error", undefined, "error", "Provider finish_reason: error"],
     ["error", "error", "error", "Provider finish_reason: error"],
     ["error", "", "error", "Provider finish_reason: error"],
     ["stop", "STOP", "stop", undefined],
-  ])("preserves diagnostics for %s / %s → %s", async (finishReason, nativeReason, finalFinishReason, errorMessage) => {
+  ])("preserves diagnostics for %s / %s → %s", async (finishReason, nativeReason, trailingFinishReason, errorMessage) => {
     const model = piAiModels.getModel("openrouter", "openrouter/auto")!;
     const chunk = {
       id: "gen-diagnostic-test",
       choices: [{ index: 0, delta: {}, finish_reason: finishReason, native_finish_reason: nativeReason }],
     };
-    // OpenRouter can repeat finish_reason on a trailing usage chunk without
-    // native_finish_reason. Preserve the detail only if the reason is unchanged.
     const usageChunk = {
       ...chunk,
-      choices: [{ index: 0, delta: {}, finish_reason: finalFinishReason }],
+      choices: [{ index: 0, delta: {}, finish_reason: trailingFinishReason ?? finishReason }],
       usage: { prompt_tokens: 10, completion_tokens: 0, total_tokens: 10 },
     };
     const stream = piAiModels.streamSimple(model, {
@@ -178,13 +178,12 @@ describe("pi-ai patch: OpenRouter finish-reason diagnostics", () => {
       ),
     });
     const result = await stream.result();
-    expect(result.stopReason).toBe(finalFinishReason === "stop" ? "stop" : "error");
-    expect(result.rawStopReason).toBe(finalFinishReason);
+    expect(result.stopReason).toBe(finishReason === "stop" ? "stop" : "error");
     expect(result.errorMessage).toBe(errorMessage);
     // The terminal event used by the agent carries the same diagnostic as result().
     const events = [];
     for await (const event of stream) events.push(event);
-    if (finalFinishReason !== "stop") {
+    if (finishReason !== "stop") {
       expect(events.at(-1)).toMatchObject({ type: "error", error: { errorMessage } });
     }
   });

@@ -8,25 +8,6 @@
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 
 const patches = [
-  // pi-ai 1.5.0 (still) discards OpenRouter's native_finish_reason. Keep it in the
-  // errorMessage already persisted/logged/delivered by Muaddib. Remove this patch
-  // once the upstream adapter preserves it; the streaming regression tests guard it.
-  // Upstream: https://github.com/earendil-works/pi/issues/11931
-  {
-    name: "pi-ai native_finish_reason",
-    path: new URL(import.meta.resolve("@earendil-works/pi-ai/api/openai-completions")),
-    before: `                    if (finishReasonResult.errorMessage) {
-                        output.errorMessage = finishReasonResult.errorMessage;
-                    }`,
-    // Keep an earlier diagnostic when a trailing usage chunk repeats only the
-    // generic finish_reason, without the native detail.
-    after: `                    if (finishReasonResult.errorMessage) {
-                        const nativeReason = choice.native_finish_reason;
-                        output.errorMessage = typeof nativeReason === "string" && nativeReason && nativeReason !== choice.finish_reason
-                            ? \`\${finishReasonResult.errorMessage} (native_finish_reason: \${nativeReason})\`
-                            : (output.errorMessage?.startsWith(\`\${finishReasonResult.errorMessage} (native_finish_reason: \`) ? output.errorMessage : finishReasonResult.errorMessage);
-                    }`,
-  },
   // Gondolin 0.14.0's SSH egress proxy relays an exec channel between guest and upstream
   // with bare `source.on("data", (d) => destination.write(d))` handlers, which is wrong in
   // three ways that matter as soon as real data moves through `ssh host cmd`:

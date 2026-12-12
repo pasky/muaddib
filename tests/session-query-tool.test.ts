@@ -212,7 +212,7 @@ describe("session_query prompt-cache prefix guarantee", () => {
 
     // ── Phase 1: run the original session through a real createAgentSessionForInvocation ──
     const origCtx = await createAgentSessionForInvocation({
-      model: "anthropic:claude-sonnet-4-5",
+      model: "anthropic:claude-sonnet-4-6",
       systemPrompt: originalSystemPrompt,
       tools: [searchTool, readTool],
       authStorage,
@@ -325,13 +325,13 @@ describe("session_query prompt-cache prefix guarantee", () => {
     const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
     const legacyMessages = [
       { role: "user", content: [{ type: "text", text: "what is the spice?" }], timestamp: 1 },
-      { role: "assistant", content: [{ type: "text", text: "It must flow." }], api: "anthropic-messages", provider: "anthropic", model: "claude-sonnet-4-5", usage, stopReason: "stop", timestamp: 2 },
+      { role: "assistant", content: [{ type: "text", text: "It must flow." }], api: "anthropic-messages", provider: "anthropic", model: "claude-sonnet-4-6", usage, stopReason: "stop", timestamp: 2 },
     ];
     const entries: Record<string, unknown>[] = [
       { type: "session", version: 3, id: "legacy-session", timestamp: new Date(0).toISOString(), cwd: "/srv" },
       { type: "custom", customType: MUADDIB_SYSTEM_PROMPT_CUSTOM_TYPE, data: { text: storedPrompt } },
       { type: "custom", customType: MUADDIB_TOOL_SCHEMAS_CUSTOM_TYPE, data: { schemas: [toolSchema] } },
-      { type: "model_change", provider: "anthropic", modelId: "claude-sonnet-4-5" },
+      { type: "model_change", provider: "anthropic", modelId: "claude-sonnet-4-6" },
       ...legacyMessages.map((message) => ({ type: "message", message })),
     ];
     let parentId: string | null = null;
