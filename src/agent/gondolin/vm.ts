@@ -15,7 +15,7 @@ import type {
   ReadOperations,
   WriteOperations,
 } from "@earendil-works/pi-coding-agent";
-import type { VM } from "@earendil-works/gondolin";
+import type { GuestTmpfsMounts, VM } from "@earendil-works/gondolin";
 
 import type { AuthStore } from "../../auth/auth-store.js";
 
@@ -36,6 +36,8 @@ const vmCacheLocks = new Map<string, Promise<VM>>();
 const vmActiveSessions = new Map<string, number>();
 /** In-flight checkpoint promise per arcId — prevents concurrent writes to the same .qcow2 file. */
 const vmCheckpointInProgress = new Map<string, Promise<void>>();
+/** VMs dropped by discardVmIfWedged(); sessions still holding one must fetch a fresh VM. */
+const discardedVms = new WeakSet<VM>();
 
 // ── Global QEMU concurrency semaphore ──────────────────────────────────────
 
@@ -148,6 +150,26 @@ export function resolveDnsMode(dnsMode: unknown): SupportedDnsMode {
 const VM_BASH_OUTPUT_CAP_BYTES = 48 * 1024; // 48 KB — below upstream's 50 KB threshold
 
 const VM_HEALTH_CHECK_TIMEOUT_MS = 20_000;
+
+/**
+ * Gondolin's default guest scratch tmpfs set, but size-capped (default: half of
+ * guest RAM each).  The guest has no swap, so tmpfs pages are pinned: a /tmp
+ * filled with downloads starved a guest into an unrecoverable thrash.  Capped,
+ * the writer gets ENOSPC instead.
+ */
+const GUEST_TMPFS: GuestTmpfsMounts = {
+  "/tmp": { size: "25%" },
+  "/root": { mode: "0700", size: "10%" },
+  "/var/tmp": { size: "10%" },
+  "/var/cache": { size: "10%" },
+  "/var/log": { size: "5%" },
+};
+
+/** Told to the agent when a tool timeout turned out to be a wedged VM. */
+const VM_RESTARTED_NOTICE =
+  "the sandbox VM stopped responding (most likely out of memory) and was discarded; " +
+  "the next command boots it from its last checkpoint, so background processes, /tmp " +
+  "and changes outside /workspace since then are gone";
 
 // ── Shell quoting ──────────────────────────────────────────────────────────
 
@@ -408,6 +430,7 @@ async function ensureVm(opts: VmSessionOptions): Promise<VM> {
 
       const vmOptions: import("@earendil-works/gondolin").VMOptions = {
         vfs: { mounts },
+        tmpfs: GUEST_TMPFS,
         fetch: networkFetch,
         httpHooks,
         ...(sshEgress ? { ssh: sshEgress.ssh } : {}),
@@ -492,29 +515,65 @@ async function ensureVm(opts: VmSessionOptions): Promise<VM> {
 
 // ── VM operations factories ────────────────────────────────────────────────
 
-export function createVmReadOps(getVm: () => Promise<VM>, opTimeoutMs: number, logger?: Logger): ReadOperations {
+/** What the operation factories need from a session (see createVmSession). */
+export type VmAccess = Pick<VmSession, "getVm" | "discardIfWedged">;
+
+/** Rejects once `signal` aborts. */
+function rejectOnAbort(signal: AbortSignal): Promise<never> {
+  const aborted = new Promise<never>((_resolve, reject) => {
+    const fail = () => reject(new Error("exec aborted", { cause: signal.reason }));
+    if (signal.aborted) fail();
+    else signal.addEventListener("abort", fail, { once: true });
+  });
+  aborted.catch(() => {});
+  return aborted;
+}
+
+/**
+ * Run one non-bash VM operation under a timeout.  If the timeout fires and the
+ * VM turns out to be wedged, the error tells the agent that the VM was restarted.
+ */
+async function runVmOp<T>(
+  access: VmAccess,
+  opTimeoutMs: number,
+  op: (vm: VM, signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const vm = await access.getVm();
+  const signal = AbortSignal.timeout(opTimeoutMs);
+  try {
+    // Raced because gondolin's fs.writeFile() ignores its signal once the
+    // request is sent, so a wedged guest would never let it settle.
+    return await Promise.race([op(vm, signal), rejectOnAbort(signal)]);
+  } catch (err) {
+    if (signal.aborted && await access.discardIfWedged(vm)) {
+      throw new Error(`${err instanceof Error ? err.message : String(err)} (${VM_RESTARTED_NOTICE})`, { cause: err });
+    }
+    throw err;
+  }
+}
+
+export function createVmReadOps(access: VmAccess, opTimeoutMs: number, logger?: Logger): ReadOperations {
   return {
-    readFile: async (absolutePath) => {
-      const vm = await getVm();
-      return vm.fs.readFile(absolutePath, { signal: AbortSignal.timeout(opTimeoutMs) });
-    },
-    access: async (absolutePath) => {
-      const vm = await getVm();
-      const r = await vm.exec(["/bin/sh", "-lc", `test -r ${shQuote(absolutePath)}`], {
-        signal: AbortSignal.timeout(opTimeoutMs),
-      });
-      if (!r.ok) {
-        throw new Error(`not readable: ${absolutePath}`);
-      }
-    },
-    detectImageMimeType: async (absolutePath) => {
-      const vm = await getVm();
-      try {
-        const r = await vm.exec([
-          "/bin/sh",
-          "-lc",
-          `file --mime-type -b ${shQuote(absolutePath)}`,
-        ], { signal: AbortSignal.timeout(opTimeoutMs) });
+    readFile: (absolutePath) =>
+      runVmOp(access, opTimeoutMs, (vm, signal) => vm.fs.readFile(absolutePath, { signal })),
+    access: (absolutePath) =>
+      runVmOp(access, opTimeoutMs, async (vm, signal) => {
+        const r = await vm.exec(["/bin/sh", "-lc", `test -r ${shQuote(absolutePath)}`], { signal });
+        if (!r.ok) {
+          throw new Error(`not readable: ${absolutePath}`);
+        }
+      }),
+    // Timeouts propagate (they may mean the VM was discarded); other failures just mean "not an image".
+    detectImageMimeType: (absolutePath) =>
+      runVmOp(access, opTimeoutMs, async (vm, signal) => {
+        let r;
+        try {
+          r = await vm.exec(["/bin/sh", "-lc", `file --mime-type -b ${shQuote(absolutePath)}`], { signal });
+        } catch (err) {
+          if (signal.aborted) throw err;
+          logger?.warn(`Gondolin detectImageMimeType: exception for ${absolutePath}`, String(err));
+          return null;
+        }
         if (!r.ok) {
           logger?.warn(`Gondolin detectImageMimeType: 'file' failed for ${absolutePath} (exit ${r.exitCode}): ${r.stderr}`);
           return null;
@@ -525,35 +584,30 @@ export function createVmReadOps(getVm: () => Promise<VM>, opTimeoutMs: number, l
           logger?.info(`Gondolin detectImageMimeType: unsupported image MIME type '${m}' for ${absolutePath}`);
         }
         return supported ? m : null;
-      } catch (err) {
-        logger?.warn(`Gondolin detectImageMimeType: exception for ${absolutePath}`, String(err));
-        return null;
-      }
-    },
+      }),
   };
 }
 
-export function createVmWriteOps(getVm: () => Promise<VM>, opTimeoutMs: number): WriteOperations {
+export function createVmWriteOps(access: VmAccess, opTimeoutMs: number): WriteOperations {
   return {
-    writeFile: async (absolutePath, content) => {
-      const vm = await getVm();
-      const dir = posix.dirname(absolutePath);
-      await vm.exec(["/bin/mkdir", "-p", dir], { signal: AbortSignal.timeout(opTimeoutMs) });
-      await vm.fs.writeFile(absolutePath, content, { encoding: "utf8", signal: AbortSignal.timeout(opTimeoutMs) });
-    },
-    mkdir: async (dir) => {
-      const vm = await getVm();
-      const r = await vm.exec(["/bin/mkdir", "-p", dir], { signal: AbortSignal.timeout(opTimeoutMs) });
-      if (!r.ok) {
-        throw new Error(`mkdir failed (${r.exitCode}): ${r.stderr}`);
-      }
-    },
+    writeFile: (absolutePath, content) =>
+      runVmOp(access, opTimeoutMs, async (vm, signal) => {
+        await vm.exec(["/bin/mkdir", "-p", posix.dirname(absolutePath)], { signal });
+        await vm.fs.writeFile(absolutePath, content, { encoding: "utf8", signal });
+      }),
+    mkdir: (dir) =>
+      runVmOp(access, opTimeoutMs, async (vm, signal) => {
+        const r = await vm.exec(["/bin/mkdir", "-p", dir], { signal });
+        if (!r.ok) {
+          throw new Error(`mkdir failed (${r.exitCode}): ${r.stderr}`);
+        }
+      }),
   };
 }
 
-export function createVmEditOps(getVm: () => Promise<VM>, opTimeoutMs: number, logger?: Logger): EditOperations {
-  const readOps = createVmReadOps(getVm, opTimeoutMs, logger);
-  const writeOps = createVmWriteOps(getVm, opTimeoutMs);
+export function createVmEditOps(access: VmAccess, opTimeoutMs: number, logger?: Logger): EditOperations {
+  const readOps = createVmReadOps(access, opTimeoutMs, logger);
+  const writeOps = createVmWriteOps(access, opTimeoutMs);
   return {
     readFile: readOps.readFile,
     access: readOps.access,
@@ -562,13 +616,13 @@ export function createVmEditOps(getVm: () => Promise<VM>, opTimeoutMs: number, l
 }
 
 export function createVmBashOps(
-  getVm: () => Promise<VM>,
+  access: VmAccess,
   defaultTimeoutSeconds: number,
   sessionEnv?: Record<string, string>,
 ): BashOperations {
   return {
     exec: async (command, cwd, { onData, signal, timeout }) => {
-      const vm = await getVm();
+      const vm = await access.getVm();
 
       const ac = new AbortController();
       const onAbort = () => ac.abort();
@@ -629,7 +683,12 @@ export function createVmBashOps(
         return { exitCode: r.exitCode };
       } catch (err) {
         if (signal?.aborted) throw new Error("aborted", { cause: err });
-        if (timedOut) throw new Error(`timeout:${effectiveTimeout}`, { cause: err });
+        if (timedOut) {
+          // The upstream bash tool parses the `timeout:<seconds>` message, so
+          // the restart notice travels as output instead.
+          if (await access.discardIfWedged(vm)) onData(Buffer.from(`\n[${VM_RESTARTED_NOTICE}]\n`));
+          throw new Error(`timeout:${effectiveTimeout}`, { cause: err });
+        }
         throw err;
       } finally {
         if (timer) clearTimeout(timer);
@@ -652,7 +711,35 @@ export async function closeAllVms(): Promise<void> {
   }
 }
 
-/** Upper bound on signal-triggered VM shutdown, so a stuck close can't block exit. */
+/**
+ * Called after a VM operation timed out.  A guest that also misses a trivial
+ * health check is wedged (e.g. thrashing out of memory) and won't recover, so
+ * every later exec would hang too.  Drop and kill it so the arc's next getVm()
+ * boots a fresh VM from the last checkpoint.  Returns whether the VM is gone.
+ */
+async function discardVmIfWedged(arc: string, vm: VM, logger?: Logger): Promise<boolean> {
+  if (discardedVms.has(vm)) return true;
+  try {
+    await vm.exec(["/bin/true"], { signal: AbortSignal.timeout(VM_HEALTH_CHECK_TIMEOUT_MS) });
+    return false;
+  } catch {
+    // unresponsive; discard below
+  }
+  if (discardedVms.has(vm)) return true; // another session got here first
+  if (vmCache.get(arc) !== vm) return false; // not the arc's live VM (cannot happen while a session holds it)
+  discardedVms.add(vm);
+  vmCache.delete(arc);
+  logger?.warn(`Gondolin VM for arc ${arc} failed a health check after an operation timed out; discarding it`);
+  try {
+    await vm.close();
+  } catch (err) {
+    logger?.error(`Gondolin VM close failed for arc ${arc}`, String(err));
+  } finally {
+    releaseVmSlot();
+  }
+  return true;
+}
+
 /** Session working dirs (and their host-side records) kept per arc at checkpoint time. */
 const KEPT_SESSIONS = 8;
 
@@ -666,6 +753,7 @@ function pruneSessionRecords(arc: string): void {
   for (const { path } of sessions.slice(KEPT_SESSIONS)) rmSync(path, { recursive: true, force: true });
 }
 
+/** Upper bound on signal-triggered VM shutdown, so a stuck close can't block exit. */
 const SHUTDOWN_TIMEOUT_MS = 20_000;
 
 function installProcessCleanupHandlers() {
@@ -737,7 +825,9 @@ export function registerActiveSession(arc: string): void {
 /**
  * Checkpoint the Gondolin VM for an arc after a session ends.
  *
- * Prunes old session directories inside /tmp (keeping the 8 most recent), then
+ * Prunes old session directories in /workspace/.sessions (keeping the 8 most
+ * recent; doubling as a health check, so a wedged VM is closed without a
+ * checkpoint instead of hanging the arc forever), then
  * stops the VM and persists its disk state to `$MUADDIB_HOME/arcs/<arcId>/checkpoint.qcow2`.
  * The VM is removed from the cache so the next invocation resumes from the checkpoint.
  *
@@ -777,7 +867,8 @@ export async function checkpointGondolinArc(
   const checkpointPromise = (async () => {
     try {
       await vm.exec(["/bin/sh", "-c",
-        `ls -1dt /workspace/.sessions/session-* 2>/dev/null | tail -n +${KEPT_SESSIONS + 1} | xargs rm -rf`]);
+        `ls -1dt /workspace/.sessions/session-* 2>/dev/null | tail -n +${KEPT_SESSIONS + 1} | xargs rm -rf`],
+        { signal: AbortSignal.timeout(VM_HEALTH_CHECK_TIMEOUT_MS) });
       pruneSessionRecords(arc);
       await checkpointVmWithOverwriteWorkaround(arc, vm, checkpointPath, logger);
       logger?.info(`Gondolin VM checkpointed for arc ${arc}: ${checkpointPath}`);
@@ -829,6 +920,8 @@ export interface VmSessionOptions {
 
 export interface VmSession {
   getVm: () => Promise<VM>;
+  /** After an operation on `vm` timed out: discard the VM if it is wedged (see discardVmIfWedged). */
+  discardIfWedged: (vm: VM) => Promise<boolean>;
   /** Session working directory as seen from inside the VM (e.g. `/workspace/.sessions/session-<id>`). */
   sessionDir: string;
   /** Host-only directory for this session's pi-coding-agent conversation records (named like `sessionDir`). */
@@ -868,19 +961,41 @@ export function createVmSession(opts: VmSessionOptions): VmSession {
   mkdirSync(sessionRecordDir, { recursive: true });
 
   let vmReady: Promise<VM> | null = null;
+  let sessionVm: VM | null = null;
 
   function getVm(): Promise<VM> {
+    if (sessionVm && discardedVms.has(sessionVm)) {
+      vmReady = null;
+      sessionVm = null;
+    }
     if (!vmReady) {
-      vmReady = ensureVm(opts).then(
+      const ready = ensureVm(opts).then(
         async (vm) => {
-          await vm.exec(["/bin/mkdir", "-p", sessionDir], { signal: AbortSignal.timeout(vmOpTimeoutMs) });
+          const signal = AbortSignal.timeout(vmOpTimeoutMs);
+          try {
+            await vm.exec(["/bin/mkdir", "-p", sessionDir], { signal });
+          } catch (err) {
+            if (signal.aborted && await discardVmIfWedged(arc, vm, logger)) {
+              throw new Error(`Gondolin session setup timed out (${VM_RESTARTED_NOTICE})`, { cause: err });
+            }
+            throw err;
+          }
           logger?.info(`Gondolin session dir: ${sessionDir} (arc: ${arc})`);
+          sessionVm = vm;
           return vm;
         },
       );
+      // A failed setup (e.g. another session discarded the VM meanwhile) must
+      // not stick: the next call retries.
+      ready.catch(() => {
+        if (vmReady === ready) vmReady = null;
+      });
+      vmReady = ready;
     }
     return vmReady;
   }
 
-  return { getVm, sessionDir, sessionRecordDir };
+  const discardIfWedged = (vm: VM) => discardVmIfWedged(arc, vm, logger);
+
+  return { getVm, discardIfWedged, sessionDir, sessionRecordDir };
 }

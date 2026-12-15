@@ -88,7 +88,7 @@ export function createGondolinTools(options: GondolinToolsOptions): ToolSet {
   const bashTimeoutSeconds = config.bashTimeoutSeconds ?? 270;
   const vmOpTimeoutMs = bashTimeoutSeconds * 1000;
 
-  const { getVm, sessionDir, sessionRecordDir } = createVmSession({
+  const vmSession = createVmSession({
     arc,
     serverTag,
     channelName,
@@ -100,13 +100,15 @@ export function createGondolinTools(options: GondolinToolsOptions): ToolSet {
     logger,
     eventsWatcher,
   });
+  const { sessionDir, sessionRecordDir } = vmSession;
 
-  const piReadTool = createReadTool(sessionDir, { operations: createVmReadOps(getVm, vmOpTimeoutMs, logger) });
+  const readOps = createVmReadOps(vmSession, vmOpTimeoutMs, logger);
+  const piReadTool = createReadTool(sessionDir, { operations: readOps });
 
   // Wrap write/edit operations so that VFS writes run within the threadId
   // async context.  This lets ArcEventsWatcher auto-populate threadId on
   // event files without the agent having to specify it explicitly.
-  const rawWriteOps = createVmWriteOps(getVm, vmOpTimeoutMs);
+  const rawWriteOps = createVmWriteOps(vmSession, vmOpTimeoutMs);
   const threadAwareWriteOps = {
     ...rawWriteOps,
     writeFile: (path: string, content: string) =>
@@ -114,7 +116,7 @@ export function createGondolinTools(options: GondolinToolsOptions): ToolSet {
   };
   const piWriteTool = createWriteTool(sessionDir, { operations: threadAwareWriteOps });
 
-  const rawEditOps = createVmEditOps(getVm, vmOpTimeoutMs, logger);
+  const rawEditOps = createVmEditOps(vmSession, vmOpTimeoutMs, logger);
   const threadAwareEditOps = {
     ...rawEditOps,
     writeFile: (path: string, content: string) =>
@@ -122,12 +124,11 @@ export function createGondolinTools(options: GondolinToolsOptions): ToolSet {
   };
   const piEditTool = createEditTool(sessionDir, { operations: threadAwareEditOps });
 
-  const piBashTool = createBashTool(sessionDir, { operations: createVmBashOps(getVm, bashTimeoutSeconds) });
+  const piBashTool = createBashTool(sessionDir, { operations: createVmBashOps(vmSession, bashTimeoutSeconds) });
 
   // share_artifact reads files from the VM and publishes them to the artifact store.
   const sandboxReadFile: SandboxReadFile = async (absolutePath: string): Promise<Buffer> => {
-    const vm = await getVm();
-    const content = await vm.fs.readFile(absolutePath, { signal: AbortSignal.timeout(vmOpTimeoutMs) });
+    const content = await readOps.readFile(absolutePath);
     return Buffer.isBuffer(content) ? content : Buffer.from(content);
   };
   const artifactContext: ArtifactContext = { toolsConfig, logger };

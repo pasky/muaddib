@@ -157,6 +157,20 @@ const patches = [
     upstream.on("error", () => {});
 `,
   },
+  // Gondolin 0.14.0's VM.checkpoint() flushes guest buffers with an exec that has no
+  // timeout, so a guest that wedges (e.g. out of memory) hangs the checkpoint forever, and
+  // with it every later session of the arc. Muaddib health-checks the guest right before
+  // checkpointing, so this only closes the remaining window; the flush stays best-effort.
+  // Remove once upstream bounds that exec.
+  {
+    name: "gondolin checkpoint sync timeout",
+    path: new URL("./dist/src/vm/core.js", import.meta.resolve("@earendil-works/gondolin/package.json")),
+    before: `                await this.exec(["/bin/sh", "-c", "sync; sync"]);
+`,
+    after: `                // [muaddib patch, see scripts/patch-deps.mjs]
+                await this.exec(["/bin/sh", "-c", "sync; sync"], { signal: AbortSignal.timeout(20_000) });
+`,
+  },
 ];
 
 for (const { name, path, before, after } of patches) {

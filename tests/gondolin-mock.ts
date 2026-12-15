@@ -65,6 +65,21 @@ export function makeFakeVm(): FakeVm {
   return vm;
 }
 
+/**
+ * `vm.exec` of a wedged guest: never settles unless its abort signal fires.  Use
+ * as a mockImplementation; the result is both awaitable and streamable.
+ */
+export function hangUntilAborted(_command?: unknown, options?: { signal?: AbortSignal }) {
+  const pending = new Promise<never>((_resolve, reject) => {
+    const signal = options?.signal;
+    if (!signal) return;
+    if (signal.aborted) reject(new Error("exec aborted"));
+    else signal.addEventListener("abort", () => reject(new Error("exec aborted")), { once: true });
+  });
+  pending.catch(() => {});
+  return Object.assign(pending, { output: async function* () { yield await pending; } });
+}
+
 /** A syntactically valid ed25519 public key: wire blob plus its "<type> <base64>" text form. */
 export function fakeSshPublicKey(fill: number) {
   const sshString = (value: Buffer) => {

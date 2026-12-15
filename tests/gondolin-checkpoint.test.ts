@@ -39,6 +39,7 @@ import {
   getLastCreateHttpHooksOptions,
   getLastVmOptions,
   gondolinConfig,
+  hangUntilAborted,
   makeFakeVm,
   makeLogger,
   memoryProviderInstances,
@@ -191,6 +192,33 @@ describe("checkpointGondolinArc — vm.close on checkpoint failure", () => {
       expect.stringContaining("checkpoint failed"),
       expect.stringContaining("disk full"),
     );
+  });
+
+  it("closes a wedged VM without checkpointing instead of hanging the arc", async () => {
+    const fakeVm = makeFakeVm();
+    await registerFakeVm(fakeVm);
+    const logger = makeLogger();
+    const { tools } = createGondolinTools({ arc: "wedged-at-end-arc", config: gondolinConfig });
+    await warmVm(tools);
+
+    fakeVm.exec.mockImplementation(hangUntilAborted);
+    // Expire the 20s prune/health timeout right away.
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => AbortSignal.abort());
+    try {
+      await checkpointGondolinArc("wedged-at-end-arc", logger);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+
+    expect(fakeVm.checkpoint).not.toHaveBeenCalled();
+    expect(fakeVm.close).toHaveBeenCalledTimes(1);
+    expect(getVmSlotState().active).toBe(0);
+
+    // The arc is usable again: the next session boots a fresh VM.
+    const freshVm = makeFakeVm();
+    await registerFakeVm(freshVm);
+    await warmVm(createGondolinTools({ arc: "wedged-at-end-arc", config: gondolinConfig }).tools);
+    expect(freshVm.exec).toHaveBeenCalledWith(["/bin/bash", "-lc", "echo hi"], expect.anything());
   });
 
   it("does not call vm.close() when checkpoint succeeds", async () => {
@@ -610,6 +638,96 @@ describe("gondolin bash tool — env isolation", () => {
 
     const shellCommand = bashCall![0][2]; // ["/bin/bash", "-lc", command]
     expect(shellCommand).toContain("echo hi");
+  });
+});
+
+describe("gondolin — wedged VM after a tool timeout", () => {
+  const ARC_WEDGED = "wedged-arc";
+
+  async function bashText(tools: ReturnType<typeof createGondolinTools>["tools"], command: string, timeout?: number) {
+    const bash = tools.find((t) => t.name === "bash")!;
+    try {
+      const r = await bash.execute("id", { command, timeout }, new AbortController().signal, () => {});
+      return r.content.map((b) => (b.type === "text" ? b.text : "")).join("");
+    } catch (err) {
+      return (err as Error).message;
+    }
+  }
+
+  it("discards a VM that also fails the health check; the next command boots a fresh one", async () => {
+    const wedgedVm = makeFakeVm();
+    await registerFakeVm(wedgedVm);
+    const { tools } = createGondolinTools({ arc: ARC_WEDGED, config: gondolinConfig });
+    await warmVm(tools);
+
+    wedgedVm.exec.mockImplementation(hangUntilAborted);
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => AbortSignal.abort());
+    let text: string;
+    try {
+      text = await bashText(tools, "python big.py", 0.05);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+
+    expect(text).toContain("Command timed out after 0.05 seconds");
+    expect(text).toContain("sandbox VM stopped responding");
+    expect(wedgedVm.close).toHaveBeenCalledTimes(1);
+    expect(getVmSlotState().active).toBe(0);
+
+    const freshVm = makeFakeVm();
+    await registerFakeVm(freshVm);
+    await bashText(tools, "echo again");
+    expect(freshVm.exec).toHaveBeenCalledWith(["/bin/bash", "-lc", "echo again"], expect.anything());
+    expect(getVmSlotState().active).toBe(1);
+  });
+
+  it("keeps a VM that still answers the health check", async () => {
+    const busyVm = makeFakeVm();
+    await registerFakeVm(busyVm);
+    const { tools } = createGondolinTools({ arc: ARC_WEDGED, config: gondolinConfig });
+    await warmVm(tools);
+
+    const healthy = busyVm.exec.getMockImplementation()!;
+    busyVm.exec.mockImplementation((command: string[], options?: { signal?: AbortSignal }) =>
+      command[0] === "/bin/bash" ? hangUntilAborted(command, options) : healthy());
+    const text = await bashText(tools, "sleep 999", 0.05);
+
+    expect(text).toContain("Command timed out");
+    expect(text).not.toContain("sandbox VM stopped responding");
+    expect(busyVm.close).not.toHaveBeenCalled();
+    expect(getVmSlotState().active).toBe(1);
+  });
+
+  it("gives up on a timed-out write even though gondolin's writeFile ignores its signal", async () => {
+    // gondolin's fs.writeFile() stops watching its signal once the request is sent.
+    const wedgedVm = Object.assign(makeFakeVm(), { fs: { writeFile: vi.fn(() => new Promise(() => {})) } });
+    await registerFakeVm(wedgedVm);
+    const { tools } = createGondolinTools({ arc: ARC_WEDGED, config: gondolinConfig });
+    await warmVm(tools);
+
+    const healthy = wedgedVm.exec.getMockImplementation()!;
+    wedgedVm.exec.mockImplementation((command: string[], options?: { signal?: AbortSignal }) =>
+      command[0] === "/bin/true" ? hangUntilAborted(command, options) : healthy());
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => AbortSignal.abort());
+    try {
+      const write = tools.find((t) => t.name === "write")!;
+      await expect(write.execute("id", { path: "/workspace/x", content: "x" }, new AbortController().signal, () => {}))
+        .rejects.toThrow("sandbox VM stopped responding");
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+    expect(wedgedVm.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries VM setup on the next tool call after a failed one", async () => {
+    const { tools } = createGondolinTools({ arc: ARC_WEDGED, config: gondolinConfig });
+    // No fake VM registered yet, so VM creation fails.
+    expect(await bashText(tools, "echo first")).toContain("No fake VM registered");
+
+    const vm = makeFakeVm();
+    await registerFakeVm(vm);
+    await bashText(tools, "echo second");
+    expect(vm.exec).toHaveBeenCalledWith(["/bin/bash", "-lc", "echo second"], expect.anything());
   });
 });
 
