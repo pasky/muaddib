@@ -18,10 +18,10 @@ const SHARE_ARTIFACT_PARAMETERS = Type.Object({
 });
 
 /**
- * Read a file from the sandbox VM as a Buffer.
+ * Read a file from the sandbox VM as a Buffer (absolute, or relative to the session dir).
  * Injected by the gondolin tool set.
  */
-export type SandboxReadFile = (absolutePath: string) => Promise<Buffer>;
+export type SandboxReadFile = (path: string) => Promise<Buffer>;
 
 export function createShareArtifactTool(
   executors: { shareArtifact: ShareArtifactExecutor },

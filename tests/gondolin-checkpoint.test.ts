@@ -1067,6 +1067,33 @@ describe("gondolin — artifact prompt hints", () => {
   });
 });
 
+describe("gondolin — share_artifact", () => {
+  it("resolves a relative file_path against the session dir, like read/write do", async () => {
+    const fsReadFile = vi.fn(async () => Buffer.from("report"));
+    await registerFakeVm(Object.assign(makeFakeVm(), { fs: { readFile: fsReadFile } }));
+    const artifactsPath = mkdtempSync(join(tmpdir(), "muaddib-share-artifact-"));
+    try {
+      const { tools } = createGondolinTools({
+        arc: "share-artifact-arc",
+        config: gondolinConfig,
+        toolsConfig: { artifacts: { path: artifactsPath, url: "https://art.example.com/files" } },
+      });
+      const share = tools.find((t) => t.name === "share_artifact")!;
+      const signal = new AbortController().signal;
+
+      await share.execute("id", { file_path: "out/report.md" }, signal, () => {});
+      await share.execute("id", { file_path: "/workspace/report.md" }, signal, () => {});
+
+      expect(fsReadFile.mock.calls.map((call: unknown[]) => call[0])).toEqual([
+        expect.stringMatching(/^\/workspace\/\.sessions\/session-[0-9a-f]+\/out\/report\.md$/),
+        "/workspace/report.md",
+      ]);
+    } finally {
+      rmSync(artifactsPath, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("gondolin — artifact host requests answered by onRequest", () => {
   const trustArtifactsHost = {
     ...gondolinConfig,

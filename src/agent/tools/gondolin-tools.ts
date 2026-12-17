@@ -8,7 +8,7 @@
  */
 
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 
 import {
   createBashTool,
@@ -127,8 +127,9 @@ export function createGondolinTools(options: GondolinToolsOptions): ToolSet {
   const piBashTool = createBashTool(sessionDir, { operations: createVmBashOps(vmSession, bashTimeoutSeconds) });
 
   // share_artifact reads files from the VM and publishes them to the artifact store.
-  const sandboxReadFile: SandboxReadFile = async (absolutePath: string): Promise<Buffer> => {
-    const content = await readOps.readFile(absolutePath);
+  // Relative paths resolve against the session dir, as for read/write/edit.
+  const sandboxReadFile: SandboxReadFile = async (path: string): Promise<Buffer> => {
+    const content = await readOps.readFile(posix.resolve(sessionDir, path));
     return Buffer.isBuffer(content) ? content : Buffer.from(content);
   };
   const artifactContext: ArtifactContext = { toolsConfig, logger };
