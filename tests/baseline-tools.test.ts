@@ -2,6 +2,8 @@ import { readFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { runAgentLoop } from "@earendil-works/pi-agent-core";
+import { createAssistantMessageEventStream, fauxAssistantMessage, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
 import { AuthStore } from "../src/auth/auth-store.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -351,6 +353,72 @@ describe("baseline tools with Gondolin", () => {
       arc: "test-arc",
       toolsConfig: { gondolin: { dnsMode: "trusted" } },
     } as any)).toThrow(/dnsMode.*trusted/i);
+  });
+
+  // A model batching a file-producing call with a quick file tool (as Haiku did with
+  // write + share_artifact) must get them in order, not racing; slow tools stay parallel.
+  it("runs a batch in order when it contains a racy file tool, otherwise in parallel", async () => {
+    const { tools, dispose } = createBaselineAgentTools({
+      modelAdapter: new PiAiModelAdapter(),
+      arc: "test-arc",
+    } as any);
+    const log: string[] = [];
+    const recordingTools = tools.map((tool) => ({
+      ...tool,
+      execute: async () => {
+        log.push(`start:${tool.name}`);
+        await new Promise((resolve) => setTimeout(resolve, tool.name === "bash" ? 20 : 0));
+        log.push(`end:${tool.name}`);
+        return { content: [{ type: "text" as const, text: "ok" }], details: {} };
+      },
+    }));
+
+    async function runBatch(second: { name: string; args: JsonObject }): Promise<string[]> {
+      log.length = 0;
+      const responses = [
+        fauxAssistantMessage([
+          fauxToolCall("bash", { command: "produce file" }),
+          fauxToolCall(second.name, second.args),
+        ], { stopReason: "toolUse" }),
+        fauxAssistantMessage("done"),
+      ];
+      const streamFn = () => {
+        const stream = createAssistantMessageEventStream();
+        const message = responses.shift()!;
+        queueMicrotask(() => {
+          stream.push({ type: "start", partial: message });
+          stream.push({ type: "done", reason: message.stopReason as "stop" | "toolUse", message });
+          stream.end(message);
+        });
+        return stream;
+      };
+      await runAgentLoop(
+        [{ role: "user", content: "go", timestamp: 0 }],
+        { messages: [], tools: recordingTools },
+        { model: { provider: "faux", id: "faux", api: "faux" } as any, convertToLlm: (messages) => messages as any },
+        async () => {},
+        undefined,
+        streamFn as any,
+      );
+      return [...log];
+    }
+
+    try {
+      const racyBatches: Array<{ name: string; args: JsonObject }> = [
+        { name: "read", args: { path: "/workspace/f" } },
+        { name: "write", args: { path: "/workspace/f", content: "x" } },
+        { name: "edit", args: { path: "/workspace/f", edits: [{ oldText: "a", newText: "b" }] } },
+        { name: "share_artifact", args: { file_path: "/workspace/f" } },
+      ];
+      for (const second of racyBatches) {
+        expect(await runBatch(second)).toEqual(["start:bash", "end:bash", `start:${second.name}`, `end:${second.name}`]);
+      }
+      expect(await runBatch({ name: "web_search", args: { query: "q" } })).toEqual([
+        "start:bash", "start:web_search", "end:web_search", "end:bash",
+      ]);
+    } finally {
+      await dispose?.();
+    }
   });
 
   it("always returns dispose function", () => {

@@ -135,10 +135,13 @@ export function createGondolinTools(options: GondolinToolsOptions): ToolSet {
   const shareArtifactExecutor = createDefaultShareArtifactExecutor(artifactContext, sandboxReadFile);
   const shareArtifactTool = createShareArtifactTool({ shareArtifact: shareArtifactExecutor });
 
+  // Quick file tools are "sequential" so a batch mixing them with a file producer
+  // (e.g. write + read of the same path) runs in source order instead of racing.
+  // pi applies this to the whole batch; bash stays parallel since it can be slow.
   const tools: MuaddibTool[] = [
-    { ...piReadTool, persistType: "none" } as MuaddibTool,
-    { ...piWriteTool, persistType: "summary" } as MuaddibTool,
-    { ...piEditTool, persistType: "summary" } as MuaddibTool,
+    { ...piReadTool, persistType: "none", executionMode: "sequential" } as MuaddibTool,
+    { ...piWriteTool, persistType: "summary", executionMode: "sequential" } as MuaddibTool,
+    { ...piEditTool, persistType: "summary", executionMode: "sequential" } as MuaddibTool,
     { ...piBashTool, persistType: "summary" } as MuaddibTool,
     shareArtifactTool,
   ];
