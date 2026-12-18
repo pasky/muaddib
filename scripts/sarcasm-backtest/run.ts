@@ -15,7 +15,7 @@ import { modelCatalog } from "../../src/models/pi-ai-models.js";
 import { fetchOpenRouterEndpoints } from "../../src/models/provider-overrides.js";
 import { seededOrder } from "../backtest.js";
 import { ballot, judgeContext, parseScores, prompt, type Example } from "./lib.js";
-import { buildArms, judges, rubric, type Seat } from "./plan.js";
+import { BENCH_MAX_TOKENS, buildArms, judges, rubric, type Seat } from "./plan.js";
 
 const string = { type: "string" } as const;
 const { values } = parseArgs({ options: {
@@ -37,7 +37,7 @@ if (![limit, repeats, concurrency].every(n => Number.isSafeInteger(n) && n > 0) 
 // Freeze the experiment before spending anything. Limit, stage and concurrency may change on resume.
 const hash = createHash("sha256").update(dataset);
 for (const file of ["lib.ts", "plan.ts", "run.ts", "../backtest.ts", "../../src/agent/message.ts", "../../package-lock.json"]) hash.update(readFileSync(new URL(file, import.meta.url)));
-const manifest = JSON.stringify({ hash: hash.digest("hex"), arms, judges, rubric, repeats }, null, 2);
+const manifest = JSON.stringify({ hash: hash.digest("hex"), arms, judges, rubric, repeats, maxTokens: BENCH_MAX_TOKENS }, null, 2);
 const path = join(dir, "manifest.json");
 const cache = join(dir, "calls");
 if (!existsSync(path) && !existsSync(cache)) writeFileSync(path, manifest, { flag: "wx", mode: 0o600 });
@@ -82,7 +82,7 @@ async function worker() {
     const start = Date.now();
     const res = await adapter.completeSimple(seat.model, context, {
       callType: LLM_CALL_TYPE.AGENT_RUN,
-      streamOptions: { reasoning: seat.reasoning, maxTokens: 4096, signal: AbortSignal.timeout(90_000) },
+      streamOptions: { reasoning: seat.reasoning, maxTokens: BENCH_MAX_TOKENS, signal: AbortSignal.timeout(90_000) },
     });
     const ms = Date.now() - start;
     const cost = res.usage.cost.total;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { ballot, compare, extract, judgeContext, parseScores, prompt, sample } from "../scripts/sarcasm-backtest/lib.js";
-import { buildArms, judges } from "../scripts/sarcasm-backtest/plan.js";
+import { BENCH_MAX_TOKENS, buildArms, judges } from "../scripts/sarcasm-backtest/plan.js";
 import { humanGrades, pairedDelta, summarize, vote } from "../scripts/sarcasm-backtest/stats.js";
 
 const persona = "You are IRC user Bot (!d/!D sarcastic=gpt-6.3-astra, !u unsafe=x; currently using !S=gpt-6.3-astra. Your software is based on git.) and you are known for your sharp sarcasm. You are also extremely clever and never make things up. Play along, and say a single very brief but surprisingly witty comeback message that makes everyone chuckle. BRIEF means single sentence (brevity is the soult of wit).";
@@ -89,7 +89,7 @@ describe("!d replay", () => {
     const votes = await Promise.all(judges.map(async ({ model, reasoning }) => {
       const b = ballot(replies, model);
       const ctx = judgeContext(["[11:00] <Eva> Firma Alfa dodala firmě Beta novou telefonní linku.", "[11:01] <Eva> Bot: nefunguje, co teď?"], b);
-      const result = await adapter.completeSimple(model, ctx, { callType: "agent_run", streamOptions: { reasoning, maxTokens: 4096 } });
+      const result = await adapter.completeSimple(model, ctx, { callType: "agent_run", streamOptions: { reasoning, maxTokens: BENCH_MAX_TOKENS } });
       expect(result.stopReason, result.errorMessage).toBe("stop");
       return parseScores(responseText(result), b);
     }));
