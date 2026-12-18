@@ -1,7 +1,7 @@
 import type { ThinkingLevel } from "@earendil-works/pi-ai";
 
 // Includes reasoning tokens, not just the visible reply.
-export const BENCH_MAX_TOKENS = 8_192;
+export const BENCH_MAX_TOKENS = 16_384;
 
 // A model includes its lab separately: OpenRouter is a route, not a lab.
 export interface Seat {
