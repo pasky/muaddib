@@ -15,16 +15,17 @@ import { modelCatalog } from "../../src/models/pi-ai-models.js";
 import { fetchOpenRouterEndpoints } from "../../src/models/provider-overrides.js";
 import { seededOrder } from "../backtest.js";
 import { ballot, parseScores, prompt, type Example } from "./lib.js";
-import { arms, judges, rubric, type Seat } from "./plan.js";
+import { buildArms, judges, rubric, type Seat } from "./plan.js";
 
 const string = { type: "string" } as const;
 const { values } = parseArgs({ options: {
-  dir: string, home: string, stage: string, limit: string, repeats: string, concurrency: string, budget: string,
+  dir: string, home: string, stage: string, plan: string, limit: string, repeats: string, concurrency: string, budget: string,
 } });
 const { dir, home, stage } = values;
 if (!dir || !home || !stage || !["prompt", "generate", "judge"].includes(stage)) {
   throw new Error("Required: --dir PATH --home MUADDIB_HOME --stage prompt|generate|judge [--limit N --repeats N --concurrency N --budget USD]");
 }
+const arms = buildArms(values.plan ?? "light");
 const dataset = readFileSync(join(dir, "cases.json"), "utf8");
 const { examples, seed }: { examples: Example[]; seed: string } = JSON.parse(dataset);
 const limit = Number(values.limit ?? examples.length);

@@ -2,6 +2,7 @@ import type { Context } from "@earendil-works/pi-ai";
 
 import { modelStrCore } from "../../src/models/model-spec.js";
 import { parseLlmIoBlocks, seededOrder, toMessages, type DatasetMessage } from "../backtest.js";
+import type { Arm } from "./plan.js";
 
 export interface Example {
   id: string;
@@ -62,7 +63,7 @@ export function sample(pool: Example[], seed: string, size: number, cap: number)
   return out;
 }
 
-export function prompt(ex: Example, model: string, variant: "current" | "light"): Context {
+export function prompt(ex: Example, model: string, variant: Arm["variant"]): Context {
   // Match whole labels (including dotted versions), never arbitrary occurrences in history.
   const label = modelStrCore(model);
   let systemPrompt = ex.persona.replace(/(!d\/!D sarcastic=)[^,]+,/, `$1${label},`)
@@ -77,8 +78,10 @@ export function prompt(ex: Example, model: string, variant: "current" | "light")
       if (!systemPrompt.includes(before)) throw new Error(`Prompt drift: ${ex.id}`);
       systemPrompt = systemPrompt.replace(before, after);
     }
+  }
+  if (variant !== "current") {
     if (reminder !== "REMEMBER: It's time to be extremely clever and bring out in FULL FORCE your sharp sarcasm and cynical, dry, rough sense of humor. Go be surprisingly witty.") throw new Error(`Reminder drift: ${ex.id}`);
-    reminder = "REMEMBER: Keep it short and dry.";
+    reminder = variant === "light" ? "REMEMBER: Keep it short and dry." : "REMEMBER: Play along with your usual dry, sarcastic sense of humor.";
   }
   return { systemPrompt, messages: [...toMessages(ex), { role: "user", content: `<meta>${reminder}</meta>`, timestamp: 0 }] };
 }

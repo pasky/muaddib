@@ -10,8 +10,27 @@ export function vote(row: { scores?: number[]; error?: string }, replies: string
   return row.scores.map((grade, i) => replies[i] ? grade : 0);
 }
 
+/** Check the entire blind sheet so scores cannot silently attach to a different ordering. */
+export function humanGrades(template: string, filled: string): Map<string, string> {
+  const grades = new Map<string, string>();
+  const pattern = /^Grades (\d+-\d+):[ \t]*(.*)$/gm;
+  const strip = (text: string) => text.replace(/\r\n/g, "\n").replace(pattern, "Grades $1:").trimEnd();
+  if (strip(template) !== strip(filled)) throw new Error("Grading sheet does not match these replies");
+  for (const [, id, raw] of filled.matchAll(pattern)) {
+    if (raw.trim()) grades.set(id, raw.trim());
+  }
+  return grades;
+}
+
 export function mean(values: number[]): number {
   return values.reduce((a, b) => a + b, 0) / values.length;
+}
+
+export function pairedDelta(pairs: number[][][], a: number, ref: number) {
+  const diffs = pairs.map(votes => mean(votes.map(scores => scores[a] - scores[ref])));
+  const delta = mean(diffs);
+  const se = Math.sqrt(mean(diffs.map(d => (d - delta) ** 2)) / (diffs.length - 1));
+  return { delta, se };
 }
 
 /** Input axes: case, repetition, judge, arm. Do not count repeat generations as new conversations. */

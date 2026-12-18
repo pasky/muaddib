@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { ballot, compare, extract, parseScores, prompt, sample } from "../scripts/sarcasm-backtest/lib.js";
-import { summarize, vote } from "../scripts/sarcasm-backtest/stats.js";
+import { buildArms } from "../scripts/sarcasm-backtest/plan.js";
+import { humanGrades, pairedDelta, summarize, vote } from "../scripts/sarcasm-backtest/stats.js";
 
 const persona = "You are IRC user Bot (!d/!D sarcastic=gpt-6.3-astra, !u unsafe=x; currently using !S=gpt-6.3-astra. Your software is based on git.) and you are known for your sharp sarcasm. You are also extremely clever and never make things up. Play along, and say a single very brief but surprisingly witty comeback message that makes everyone chuckle. BRIEF means single sentence (brevity is the soult of wit).";
 const reminder = "REMEMBER: It's time to be extremely clever and bring out in FULL FORCE your sharp sarcasm and cynical, dry, rough sense of humor. Go be surprisingly witty.";
@@ -24,6 +25,10 @@ describe("!d replay", () => {
     const original = prompt(ex, "openai:gpt-6.3-astra", "current");
     expect(original.systemPrompt).toBe(persona);
     expect(original.messages.at(-1)?.content).toBe(`<meta>${reminder}</meta>`);
+    const softer = prompt(ex, "openai:gpt-6.3-astra", "reminder");
+    expect(softer.systemPrompt).toBe(original.systemPrompt);
+    expect(softer.messages.slice(0, -1)).toEqual(original.messages.slice(0, -1));
+    expect(softer.messages.at(-1)?.content).not.toMatch(/FULL FORCE|extremely clever/);
     const alt = prompt(ex, "openrouter:google/gemini-4-neon#vertex", "light");
     expect(alt.systemPrompt).toContain("using !S=gemini-4-neon. Your software");
     expect(alt.systemPrompt).toContain("never make things up");
@@ -82,6 +87,30 @@ describe("!d replay", () => {
     expect(result.all.wins).toBe(1);
     expect(result.neutral?.losses).toBe(1);
     expect(result.perJudge).toEqual([3, 3, 2, 0]);
+  });
+
+  it("compares models under matching prompts and holds reasoning fixed across prompt treatments", () => {
+    for (const plan of ["light", "reminder"]) {
+      const [base, treatment, ...others] = buildArms(plan);
+      expect(treatment).toEqual({ ...base, variant: plan });
+      expect(others.every(other => other.variant === (plan === "light" ? treatment : base).variant)).toBe(true);
+    }
+    expect(() => buildArms("typo")).toThrow();
+  });
+
+  it("accepts partial human grading sheets but rejects ratings from another plan or edited options", () => {
+    const blank = "A\nGrades 0-0: \nB\nGrades 1-0: \n";
+    const sheet = "A\nGrades 0-0: [2,0]\nB\nGrades 1-0:\n";
+    expect([...humanGrades(blank, sheet)]).toEqual([["0-0", "[2,0]"]]);
+    expect(() => humanGrades(blank, sheet.replace("A", "C"))).toThrow();
+  });
+
+  it("estimates uncertainty across cases rather than inflating n with duplicate ballots", () => {
+    const votes = [[[1, 3]], [[2, 1]], [[2, 1]]];
+    const result = pairedDelta(votes, 1, 0);
+    expect(result.delta).toBe(0);
+    expect(result.se).toBeCloseTo(1);
+    expect(pairedDelta(votes.map(v => [...v, ...v]), 1, 0)).toEqual(result);
   });
 
   it("counts paired wins at case level, not one observation per judge or repeat", () => {
