@@ -2,7 +2,7 @@ import type { Context } from "@earendil-works/pi-ai";
 
 import { modelStrCore } from "../../src/models/model-spec.js";
 import { parseLlmIoBlocks, seededOrder, toMessages, type DatasetMessage } from "../backtest.js";
-import type { Arm } from "./plan.js";
+import { rubric, type Arm } from "./plan.js";
 
 export interface Example {
   id: string;
@@ -90,6 +90,11 @@ export function prompt(ex: Example, model: string, variant: Arm["variant"]): Con
 export function ballot(replies: string[], seed: string) {
   const options = seededOrder([...new Set(replies)].map((reply, i) => ({ id: String(i), reply })), seed).map(o => o.reply);
   return { options, indices: replies.map(t => options.indexOf(t)) };
+}
+
+export function judgeContext(conversation: string[], { options }: ReturnType<typeof ballot>): Context {
+  const content = JSON.stringify({ conversation, replies: options });
+  return { systemPrompt: rubric, messages: [{ role: "user", content, timestamp: 0 }] };
 }
 
 export function parseScores(raw: string, b: ReturnType<typeof ballot>): number[] {

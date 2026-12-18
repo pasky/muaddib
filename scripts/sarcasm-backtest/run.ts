@@ -14,7 +14,7 @@ import { PiAiModelAdapter } from "../../src/models/pi-ai-model-adapter.js";
 import { modelCatalog } from "../../src/models/pi-ai-models.js";
 import { fetchOpenRouterEndpoints } from "../../src/models/provider-overrides.js";
 import { seededOrder } from "../backtest.js";
-import { ballot, parseScores, prompt, type Example } from "./lib.js";
+import { ballot, judgeContext, parseScores, prompt, type Example } from "./lib.js";
 import { buildArms, judges, rubric, type Seat } from "./plan.js";
 
 const string = { type: "string" } as const;
@@ -63,8 +63,7 @@ for (const [i, ex] of examples.slice(0, limit).entries()) {
       for (const [j, seat] of judges.entries()) {
         const id = `${prefix}-j${j}`;
         const blind = ballot(replies, `${seed}:${id}:`);
-        const content = JSON.stringify({ conversation: ex.messages.map(m => m.text), replies: blind.options });
-        jobs.push({ id, seat, blind, context: { systemPrompt: rubric, messages: [{ role: "user", content, timestamp: 0 }] } });
+        jobs.push({ id, seat, blind, context: judgeContext(ex.messages.map(m => m.text), blind) });
       }
     } else {
       for (const [a, seat] of arms.slice(0, seats.length).entries()) {

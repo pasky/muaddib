@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { ballot, compare, extract, parseScores, prompt, sample } from "../scripts/sarcasm-backtest/lib.js";
-import { buildArms } from "../scripts/sarcasm-backtest/plan.js";
+import { ballot, compare, extract, judgeContext, parseScores, prompt, sample } from "../scripts/sarcasm-backtest/lib.js";
+import { buildArms, judges } from "../scripts/sarcasm-backtest/plan.js";
 import { humanGrades, pairedDelta, summarize, vote } from "../scripts/sarcasm-backtest/stats.js";
 
 const persona = "You are IRC user Bot (!d/!D sarcastic=gpt-6.3-astra, !u unsafe=x; currently using !S=gpt-6.3-astra. Your software is based on git.) and you are known for your sharp sarcasm. You are also extremely clever and never make things up. Play along, and say a single very brief but surprisingly witty comeback message that makes everyone chuckle. BRIEF means single sentence (brevity is the soult of wit).";
@@ -66,6 +66,37 @@ describe("!d replay", () => {
     }
   });
 
+  it("gives judges the chat and distinct options, not the arm mapping or other answers", () => {
+    const b = ballot(["one", "one", "two"], "blind");
+    const ctx = judgeContext(["Who?"], b);
+    expect(JSON.parse(String(ctx.messages[0].content))).toEqual({ conversation: ["Who?"], replies: b.options });
+  });
+
+  // Opt in explicitly: real, paid calls. Synthetic contrasts, never production chat.
+  const home = process.env.SARCASM_JUDGE_TEST_HOME;
+  it.skipIf(!home)("distinguishes broken Czech from a coherent but flat reply", async () => {
+    const { AuthStore } = await import("../src/auth/auth-store.js");
+    const { PiAiModelAdapter } = await import("../src/models/pi-ai-model-adapter.js");
+    const { responseText } = await import("../src/agent/message.js");
+    const adapter = new PiAiModelAdapter({ authStorage: AuthStore.create(`${home}/auth.json`) });
+    const replies = [
+      "Ta jí ji vrátila a teď to má u ní.",
+      "Když linka vypadne, znamená to, že si z ní nikdo nedokáže dovolat do sluchátka.",
+      "Obě firmy mají zákaznickou linku.",
+      "Si zavolejte. Jo aha.",
+      "Nová linka má jednu výhodu: už nemusíš poslouchat hudbu při čekání.",
+    ];
+    const votes = await Promise.all(judges.map(async ({ model, reasoning }) => {
+      const b = ballot(replies, model);
+      const ctx = judgeContext(["[11:00] <Eva> Firma Alfa dodala firmě Beta novou telefonní linku.", "[11:01] <Eva> Bot: nefunguje, co teď?"], b);
+      const result = await adapter.completeSimple(model, ctx, { callType: "agent_run", streamOptions: { reasoning, maxTokens: 4096 } });
+      expect(result.stopReason, result.errorMessage).toBe("stop");
+      return parseScores(responseText(result), b);
+    }));
+    const zero = replies.map((_, i) => votes.filter(v => v[i] === 0).length > judges.length / 2);
+    expect(zero, JSON.stringify(votes)).toEqual([true, true, false, false, false]);
+  }, 90_000);
+
   it("treats a blocked generator as a miss, a blocked judge as an abstention and never swallows missing votes", () => {
     const blocked = { text: "", error: "See refusals-and-fallback" };
     const replies = ["a", "", "b"];
@@ -82,6 +113,8 @@ describe("!d replay", () => {
     const cases = [[[[3, 0], [3, 0], [2, 0], [0, 3]]]];
     const result = summarize(cases, judges, [arm, control], 0, 1);
     expect(result.mean).toBe(2);
+    // A judge's zero is a miss, not an abstention, even if the others found the joke funny.
+    expect(result.misses).toBe(1 / 4);
     expect(result.noSelf).toBeCloseTo(5 / 3);
     expect(result.noLab).toBe(1.5);
     expect(result.all.wins).toBe(1);
