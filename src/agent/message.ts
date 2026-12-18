@@ -40,6 +40,22 @@ export function responseText(response: AssistantMessage, sep = "\n"): string {
     .trim();
 }
 
+/** Strip echoed context before room delivery or evaluation of a replay. */
+export function stripResponsePrefixes(text: string): string {
+  return text
+    .trim()
+    // Strip echoed IRC-style context prefixes such as:
+    //   "[12:34] <SomeUser>"
+    //   "[claude-sonnet-4] !s <SomeUser>"
+    //   "[15:00] <Bot> !q <User>"
+    .replace(/^(?:\s*(?:\[[^\]]+\]\s*)?(?:![A-Za-z][\w-]*\s+)?(?:\[?\d{1,2}:\d{2}\]?\s*)?(?:<[^>]+>))*\s*/iu, "")
+    // Strip bare command-dispatch echoes like "!d caster:" or "!d caster,"
+    // while requiring the nick part so legitimate "!something" responses survive.
+    .replace(/^![A-Za-z]\s+\S+[,:]\s*/u, "")
+    // Strip bare leading timestamps echoed from Slack/Discord-style context.
+    .replace(/^\[?\d{1,2}:\d{2}\]?\s+/u, "");
+}
+
 /**
  * Extract inline <thinking> blocks from raw model text, returning the visible
  * remainder and the joined thinking content. Must run on raw text *before*

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { parseLlmIoBlocks } from "../scripts/backtest.js";
 import {
   applyPromptVariant,
   canonicalizeSystemPrompt,
@@ -7,7 +8,6 @@ import {
   extractExample,
   mcnemarExactP,
   parseGoldAnnotations,
-  parseLlmIoBlocks,
   sampleDataset,
   type DatasetExample,
 } from "../scripts/proactive-backtest/lib.js";

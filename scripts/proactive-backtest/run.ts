@@ -21,12 +21,12 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { basename, dirname } from "node:path";
 
-import type { Message, ThinkingLevel } from "@earendil-works/pi-ai";
+import type { ThinkingLevel } from "@earendil-works/pi-ai";
 
 import { AuthStore } from "../../src/auth/auth-store.js";
 import { PiAiModelAdapter } from "../../src/models/pi-ai-model-adapter.js";
 import { responseText } from "../../src/agent/message.js";
-import { createStubAssistantFields } from "../../src/history/chat-history-store.js";
+import { toMessages } from "../backtest.js";
 import { LLM_CALL_TYPE } from "../../src/cost/llm-call-type.js";
 import {
   applyPromptVariant,
@@ -112,14 +112,6 @@ if (existsSync(outPath)) {
 
 const adapter = new PiAiModelAdapter({ authStorage: AuthStore.create(authPath.replace(/^~/, process.env.HOME ?? "~")) });
 const silentLogger = { debug() {}, info() {}, warn() {}, error() {} };
-
-function toMessages(ex: DatasetExample): Message[] {
-  return ex.messages.map((m): Message =>
-    m.role === "user"
-      ? { role: "user", content: m.text }
-      : { role: "assistant", content: [{ type: "text", text: m.text }], ...createStubAssistantFields() },
-  );
-}
 
 async function runOne(ex: DatasetExample): Promise<RunRecord> {
   const systemPrompt = promptVariant ? applyPromptVariant(ex.systemPrompt, promptVariant) : ex.systemPrompt;

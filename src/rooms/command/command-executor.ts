@@ -28,7 +28,7 @@ import {
   type ToolSet,
 } from "../../agent/tools/baseline-tools.js";
 import { writeArtifactText } from "../../agent/tools/artifact-storage.js";
-import { extractThinking, isNullSentinel } from "../../agent/message.js";
+import { extractThinking, isNullSentinel, stripResponsePrefixes } from "../../agent/message.js";
 import type { Message } from "@earendil-works/pi-ai";
 import type { ChatHistoryStore } from "../../history/chat-history-store.js";
 import { PiAiModelAdapter } from "../../models/pi-ai-model-adapter.js";
@@ -1252,18 +1252,7 @@ export class CommandExecutor {
   }
 
   private cleanResponseText(text: string, nick: string): string {
-    const cleaned = text
-      .trim()
-      // Strip echoed IRC-style context prefixes such as:
-      //   "[12:34] <SomeUser>"
-      //   "[claude-sonnet-4] !s <SomeUser>"
-      //   "[15:00] <Bot> !q <User>"
-      .replace(/^(?:\s*(?:\[[^\]]+\]\s*)?(?:![A-Za-z][\w-]*\s+)?(?:\[?\d{1,2}:\d{2}\]?\s*)?(?:<[^>]+>))*\s*/iu, "")
-      // Strip bare command-dispatch echoes like "!d caster:" or "!d caster,"
-      // while requiring the nick part so legitimate "!something" responses survive.
-      .replace(/^![A-Za-z]\s+\S+[,:]\s*/u, "")
-      // Strip bare leading timestamps echoed from Slack/Discord-style context.
-      .replace(/^\[?\d{1,2}:\d{2}\]?\s+/u, "");
+    const cleaned = stripResponsePrefixes(text);
     // Suppress internal-monologue text from room delivery.  The runner's
     // stripUndeliverableResponse (session-runner.ts) mirrors this check so
     // that a final-turn monologue triggers the empty-completion retry loop

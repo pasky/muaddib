@@ -9,7 +9,7 @@
  * See scripts/proactive-backtest/README.md for the workflow.
  */
 
-import { createHash } from "node:crypto";
+import { parseLlmIoBlocks, seededOrder, type DatasetMessage } from "../backtest.js";
 
 import { isNullSentinel } from "../../src/agent/message.js";
 import {
@@ -18,11 +18,6 @@ import {
 } from "../../src/agent/refusal-detection.js";
 
 // ── Types ──
-
-export interface DatasetMessage {
-  role: "user" | "assistant";
-  text: string;
-}
 
 export type SilverLabel = "interject" | "null";
 
@@ -59,46 +54,6 @@ export interface DecisionResult {
 }
 
 // ── Log parsing ──
-
-export interface LlmIoBlock {
-  kind: "payload" | "response";
-  callType: string;
-  json: Record<string, unknown>;
-  /** 0-based line index of the block header in the log file. */
-  line: number;
-}
-
-const LLM_IO_HEADER = /llm_io (payload|response) (\w+) \{$/;
-
-/**
- * Parse `llm_io payload/response <callType> {...}` blocks out of a muaddib
- * debug log. The JSON body is pretty-printed with 2-space indent, so the
- * closing `}` at column 0 terminates a block.
- */
-export function parseLlmIoBlocks(logText: string): LlmIoBlock[] {
-  const lines = logText.split("\n");
-  const blocks: LlmIoBlock[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    const m = LLM_IO_HEADER.exec(lines[i]);
-    if (!m) continue;
-    const headerLine = i;
-    const body = ["{"];
-    i++;
-    while (i < lines.length && lines[i] !== "}") {
-      body.push(lines[i]);
-      i++;
-    }
-    body.push("}");
-    let json: Record<string, unknown>;
-    try {
-      json = JSON.parse(body.join("\n")) as Record<string, unknown>;
-    } catch {
-      continue; // truncated/corrupt block — skip
-    }
-    blocks.push({ kind: m[1] as "payload" | "response", callType: m[2], json, line: headerLine });
-  }
-  return blocks;
-}
 
 // ── Example extraction ──
 
@@ -286,14 +241,9 @@ export function sampleDataset(
   maxPerLabel: Partial<Record<SilverLabel, number>>,
   seed = "backtest-v1",
 ): DatasetExample[] {
-  const keyed = examples.map((ex) => ({
-    ex,
-    key: createHash("sha1").update(seed + ex.id).digest("hex"),
-  }));
-  keyed.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const taken: Record<string, number> = {};
   const out: DatasetExample[] = [];
-  for (const { ex } of keyed) {
+  for (const ex of seededOrder(examples, seed)) {
     const cap = maxPerLabel[ex.label];
     const count = taken[ex.label] ?? 0;
     if (cap !== undefined && count >= cap) continue;
