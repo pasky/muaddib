@@ -7,7 +7,7 @@ import type { Context } from "@earendil-works/pi-ai";
 
 import { extractThinking, responseText, stripResponsePrefixes } from "../../src/agent/message.js";
 import { detectRefusalErrorSignal } from "../../src/agent/refusal-detection.js";
-import { AuthStore } from "../../src/auth/auth-store.js";
+import { AuthStore, SubscriptionAuth } from "../../src/auth/auth-store.js";
 import { LLM_CALL_TYPE } from "../../src/cost/llm-call-type.js";
 import { parseModelSpec } from "../../src/models/model-spec.js";
 import { PiAiModelAdapter } from "../../src/models/pi-ai-model-adapter.js";
@@ -44,7 +44,7 @@ if (!existsSync(path) && !existsSync(cache)) writeFileSync(path, manifest, { fla
 if (readFileSync(path, "utf8") !== manifest) throw new Error("Dataset, code, dependencies or plan changed; use a new directory");
 mkdirSync(cache, { recursive: true, mode: 0o700 });
 let spent = readdirSync(cache).filter(f => f.endsWith(".json")).reduce((sum, f) => sum + JSON.parse(readFileSync(join(cache, f), "utf8")).cost, 0);
-const adapter = new PiAiModelAdapter({ authStorage: AuthStore.create(join(home, "auth.json")) });
+const adapter = new PiAiModelAdapter({ authStorage: AuthStore.create(join(home, "auth.json"), SubscriptionAuth.none()) });
 await modelCatalog.load(join(home, "models-store.json"));
 const seats = stage === "judge" ? judges : stage === "prompt" ? arms.slice(0, 2) : arms;
 for (const seat of seats) {

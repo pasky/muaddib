@@ -1,6 +1,6 @@
 import { join } from "node:path";
 
-import { AuthStore } from "./auth/auth-store.js";
+import { AuthStore, SubscriptionAuth } from "./auth/auth-store.js";
 import { ensureArtifactsDirectory } from "./agent/tools/artifact-storage.js";
 
 import { getMuaddibHome } from "./config/paths.js";
@@ -49,7 +49,10 @@ export async function createMuaddibRuntime(
     await ensureArtifactsDirectory(artifactsPath);
   }
 
-  const authStorage = AuthStore.create(join(muaddibHome, "auth.json"));
+  const authStorage = AuthStore.create(
+    join(muaddibHome, "auth.json"),
+    SubscriptionAuth.fromConfig(config.getSubscriptionsConfig(), runtimeLogger.getLogger("muaddib.auth.subscriptions")),
+  );
   const modelAdapter = new PiAiModelAdapter({ authStorage });
 
   // Overlay the live pi.dev catalog so models newer than the pinned pi-ai

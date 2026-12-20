@@ -75,10 +75,10 @@ describe("!d replay", () => {
   // Opt in explicitly: real, paid calls. Synthetic contrasts, never production chat.
   const home = process.env.SARCASM_JUDGE_TEST_HOME;
   it.skipIf(!home)("distinguishes broken Czech from a coherent but flat reply", async () => {
-    const { AuthStore } = await import("../src/auth/auth-store.js");
+    const { AuthStore, SubscriptionAuth } = await import("../src/auth/auth-store.js");
     const { PiAiModelAdapter } = await import("../src/models/pi-ai-model-adapter.js");
     const { responseText } = await import("../src/agent/message.js");
-    const adapter = new PiAiModelAdapter({ authStorage: AuthStore.create(`${home}/auth.json`) });
+    const adapter = new PiAiModelAdapter({ authStorage: AuthStore.create(`${home}/auth.json`, SubscriptionAuth.none()) });
     const replies = [
       "Ta jí ji vrátila a teď to má u ní.",
       "Když linka vypadne, znamená to, že si z ní nikdo nedokáže dovolat do sluchátka.",

@@ -217,6 +217,9 @@ export interface CostPolicyConfig {
   freeTierWindowHours?: number;
 }
 
+/** Provider id → the (e.g. pi's) auth.json holding that provider's subscription login; see `SubscriptionAuth`. */
+export type SubscriptionsConfig = Record<string, { authFile: string }>;
+
 interface ChroniclerConfig {
   model?: string;
   paragraphsPerChapter?: number;
@@ -325,6 +328,7 @@ interface MuaddibSettings {
   costPolicy?: CostPolicyConfig;
   events?: Partial<EventsConfig>;
   rooms?: Record<string, RoomConfig>;
+  subscriptions?: SubscriptionsConfig;
 }
 
 /** Recursively makes all properties optional. */
@@ -432,6 +436,10 @@ export class MuaddibConfig {
 
   getCostPolicyConfig(): CostPolicyConfig | undefined {
     return this.data.costPolicy;
+  }
+
+  getSubscriptionsConfig(): SubscriptionsConfig | undefined {
+    return this.data.subscriptions;
   }
 
   getRoomConfig(roomName: string): RoomConfig {

@@ -92,6 +92,7 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
   createExtensionRuntime: vi.fn(() => ({ type: "extensionRuntime" })),
 }));
 
+import { SubscriptionAuth } from "../src/auth/auth-store.js";
 import { createAgentSessionForInvocation } from "../src/agent/session-factory.js";
 import { applyAnthropicSystemPromptCacheTiers } from "../src/agent/system-prompt.js";
 import { recordUsage, withCostSpan, type CostSpan } from "../src/cost/cost-span.js";
@@ -191,6 +192,7 @@ function fakeAuthStore() {
   return {
     getApiKey: vi.fn(async () => "test-key"),
     getModelRuntime: vi.fn(async () => ({})),
+    subscriptions: SubscriptionAuth.none(),
   } as any;
 }
 
@@ -416,6 +418,7 @@ describe("createAgentSessionForInvocation", () => {
     const authStorage = {
       getApiKey: vi.fn(async (provider: string) => `${provider}-key`),
       getModelRuntime: vi.fn(async () => ({})),
+      subscriptions: SubscriptionAuth.none(),
     };
     const ctx = await createAgentSessionForInvocation({
       model: "openai:gpt-4o-mini",

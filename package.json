@@ -70,6 +70,7 @@
     "@slack/bolt": "^5.1.0",
     "croner": "^11.0.0",
     "discord.js": "^14.28.1",
+    "proper-lockfile": "4.1.2",
     "typebox": "^1.4.6"
   },
   "overrides": {
@@ -78,6 +79,7 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^24.19.2",
+    "@types/proper-lockfile": "4.1.4",
     "@typescript-eslint/eslint-plugin": "^8.72.1",
     "@typescript-eslint/parser": "^8.72.1",
     "@vitest/coverage-v8": "^5.1.0",

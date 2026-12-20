@@ -1,16 +1,21 @@
 import { execSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 import type {
   Credential,
   CredentialInfo,
   CredentialStore,
+  ModelAuth,
   ModelsStore,
   ModelsStoreEntry,
 } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import lockfile from "proper-lockfile";
 
+import { NOOP_LOGGER, type Logger } from "../app/logging.js";
+import type { SubscriptionsConfig } from "../config/muaddib-config.js";
+import { resolveMuaddibPath } from "../config/paths.js";
 import { modelCatalog, piAiModels } from "../models/pi-ai-models.js";
 
 export type CredentialData = Record<string, Credential>;
@@ -123,33 +128,74 @@ function resolveCredentialKey(credential: Credential | undefined): Credential | 
   return { ...credential, key: resolveConfigValue(credential.key, credential.env as Record<string, string> | undefined) };
 }
 
+/** How long a writer waits for another process's auth.json lock, and when that lock counts as stale. */
+const AUTH_FILE_LOCK_STALE_MS = 30_000;
+
 /**
- * pi-ai CredentialStore backed by a muaddib-owned auth.json file.
+ * pi-ai CredentialStore backed by an auth.json file.
  *
- * FIXME: unlike pi's removed AuthStorage, this store has no cross-process
- * file lock: concurrent muaddib processes sharing one auth.json (e.g. the
- * service plus a cli:message run) can race an OAuth refresh read-modify-write
- * and lose one write — fatal if the provider rotates refresh tokens. Writes
- * are only serialized within this process; the tmp file is pid-suffixed so
- * concurrent writers cannot corrupt each other's rename.
+ * Read-modify-writes hold a `proper-lockfile` lock on the file, the same lock
+ * pi's own auth.json store takes, so concurrent muaddib processes (the service
+ * plus a cli:message run) and pi itself sharing a file cannot race an OAuth
+ * refresh and lose a rotated refresh token.
  */
 class FileCredentialStore implements CredentialStore {
   private chain: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly path: string) {}
 
-  /** Serialize writes through a promise chain. */
-  private enqueue<T>(task: () => Promise<T>): Promise<T> {
-    const next = this.chain.then(
-      () => task(),
-      () => task(),
-    );
+  /** Serialize writes in-process through a promise chain, and across processes through the file lock. */
+  private withLock<T>(task: (data: CredentialData) => Promise<{ result: T; next?: CredentialData }>): Promise<T> {
+    const run = async (): Promise<T> => {
+      // The lock needs the file to exist. Appending nothing creates it without
+      // truncating a concurrent creator's content, and through a dangling symlink.
+      mkdirSync(dirname(this.path), { recursive: true });
+      writeFileSync(this.path, "", { flag: "a", mode: 0o600 });
+      // Lock and write the resolved file, so a symlinked auth.json stays a symlink.
+      const target = realpathSync(this.path);
+      let compromised: Error | undefined;
+      const release = await lockfile.lock(target, {
+        stale: AUTH_FILE_LOCK_STALE_MS,
+        // pi's synchronous lock takes over locks untouched for 10s (proper-lockfile's default stale).
+        update: 3_000,
+        retries: { retries: 25, factor: 1.5, minTimeout: 20, maxTimeout: 2_000, randomize: true },
+        onCompromised: (error) => {
+          compromised = error;
+        },
+      });
+      try {
+        const { result, next } = await task(loadCredentialsFile(target));
+        if (compromised) {
+          throw new Error(`Lost the lock on ${target}`, { cause: compromised });
+        }
+        if (next) {
+          saveCredentialsFile(target, next);
+        }
+        return result;
+      } finally {
+        // Releasing a compromised lock fails too; the task already reported that.
+        await release().catch((error: unknown) => {
+          if (!compromised) {
+            throw error;
+          }
+        });
+      }
+    };
+    const next = this.chain.then(run, run);
     this.chain = next.catch(() => {});
     return next;
   }
 
   async read(providerId: string): Promise<Credential | undefined> {
     return resolveCredentialKey(loadCredentialsFile(this.path)[providerId]);
+  }
+
+  /** The stored, unresolved credential, read under the lock: pi rewrites its auth.json in place. */
+  async readRawLocked(providerId: string): Promise<Credential | undefined> {
+    if (!existsSync(this.path)) {
+      return undefined;
+    }
+    return this.withLock(async (data) => ({ result: data[providerId] }));
   }
 
   async list(): Promise<readonly CredentialInfo[]> {
@@ -160,26 +206,22 @@ class FileCredentialStore implements CredentialStore {
     providerId: string,
     fn: (current: Credential | undefined) => Promise<Credential | undefined>,
   ): Promise<Credential | undefined> {
-    return this.enqueue(async () => {
-      const data = loadCredentialsFile(this.path);
+    return this.withLock(async (data) => {
       const next = await fn(data[providerId]);
       if (next === undefined) {
-        return data[providerId];
+        return { result: data[providerId] };
       }
-      data[providerId] = next;
-      saveCredentialsFile(this.path, data);
-      return next;
+      return { result: next, next: { ...data, [providerId]: next } };
     });
   }
 
   delete(providerId: string): Promise<void> {
-    return this.enqueue(async () => {
-      const data = loadCredentialsFile(this.path);
+    return this.withLock(async (data) => {
       if (!(providerId in data)) {
-        return;
+        return { result: undefined };
       }
-      delete data[providerId];
-      saveCredentialsFile(this.path, data);
+      const { [providerId]: _deleted, ...rest } = data;
+      return { result: undefined, next: rest };
     });
   }
 }
@@ -333,23 +375,21 @@ class SharedCatalogModelsStore implements ModelsStore {
 export class AuthStore {
   private modelRuntimePromise?: Promise<ModelRuntime>;
 
-  private constructor(readonly credentials: CredentialStore) {}
+  private constructor(
+    readonly credentials: CredentialStore,
+    readonly subscriptions: SubscriptionAuth,
+  ) {}
 
-  static create(authPath: string): AuthStore {
-    return new AuthStore(new FileCredentialStore(authPath));
+  static create(authPath: string, subscriptions: SubscriptionAuth): AuthStore {
+    return new AuthStore(new FileCredentialStore(authPath), subscriptions);
   }
 
-  static inMemory(data: CredentialData = {}): AuthStore {
-    return new AuthStore(new MemoryCredentialStore(data));
+  static inMemory(data: CredentialData = {}, subscriptions = SubscriptionAuth.none()): AuthStore {
+    return new AuthStore(new MemoryCredentialStore(data), subscriptions);
   }
 
   getModelRuntime(): Promise<ModelRuntime> {
-    this.modelRuntimePromise ??= ModelRuntime.create({
-      credentials: this.credentials,
-      modelsPath: null,
-      modelsStore: new SharedCatalogModelsStore(),
-      allowModelNetwork: false,
-    });
+    this.modelRuntimePromise ??= createOfflineModelRuntime(this.credentials);
     return this.modelRuntimePromise;
   }
 
@@ -365,6 +405,164 @@ export class AuthStore {
 
   /** A session-scoped view of this store with the `openrouter` key replaced. */
   withOpenRouterOverride(key: string): AuthStore {
-    return new AuthStore(new OverrideCredentialStore(this.credentials, "openrouter", { type: "api_key", key }));
+    return new AuthStore(
+      new OverrideCredentialStore(this.credentials, "openrouter", { type: "api_key", key }),
+      this.subscriptions,
+    );
+  }
+}
+
+function describeError(error: unknown): string {
+  if (!(error instanceof Error)) {
+    return String(error);
+  }
+  return error.cause === undefined ? error.message : `${error.message}: ${describeError(error.cause)}`;
+}
+
+function createOfflineModelRuntime(credentials: CredentialStore): Promise<ModelRuntime> {
+  return ModelRuntime.create({
+    credentials,
+    modelsPath: null,
+    modelsStore: new SharedCatalogModelsStore(),
+    allowModelNetwork: false,
+  });
+}
+
+/** After a failed subscription request, the API key pays for this long before the subscription is retried. */
+const SUBSCRIPTION_COOLDOWN_MS = 10 * 60_000;
+
+/**
+ * The one OAuth login a subscription uses from a shared auth.json. Every other
+ * entry is invisible (pi's file may hold `!command` keys, which must not run
+ * here), and so is a non-OAuth entry for the provider, so the subscription can
+ * never resolve to someone's paid API key.
+ */
+class SubscriptionCredentialStore implements CredentialStore {
+  constructor(
+    private readonly file: FileCredentialStore,
+    private readonly providerId: string,
+  ) {}
+
+  async read(providerId: string): Promise<Credential | undefined> {
+    if (providerId !== this.providerId) {
+      return undefined;
+    }
+    const credential = await this.file.readRawLocked(providerId);
+    return credential?.type === "oauth" ? credential : undefined;
+  }
+
+  async list(): Promise<readonly CredentialInfo[]> {
+    return (await this.read(this.providerId)) ? [{ providerId: this.providerId, type: "oauth" }] : [];
+  }
+
+  async modify(
+    providerId: string,
+    fn: (current: Credential | undefined) => Promise<Credential | undefined>,
+  ): Promise<Credential | undefined> {
+    if (providerId !== this.providerId) {
+      throw new Error(`Subscription store for '${this.providerId}' cannot modify '${providerId}'.`);
+    }
+    const result = await this.file.modify(providerId, async (current) => current?.type === "oauth" ? fn(current) : undefined);
+    return result?.type === "oauth" ? result : undefined;
+  }
+
+  async delete(): Promise<void> {
+    throw new Error(`Subscription logins belong to the app that owns their auth.json; log out there.`);
+  }
+}
+
+/**
+ * Pays a provider's requests from a subscription OAuth login kept in another
+ * app's auth.json — e.g. pi's "Sign in with ChatGPT" `openai` credential —
+ * instead of muaddib's own API key, which stays the fallback (see
+ * `streamSimpleWithSubscription`). The file stays shared with that app: token
+ * refreshes take its lock, and only the configured provider's OAuth entry is
+ * used. A failed subscription attempt puts the provider on its API key for
+ * `SUBSCRIPTION_COOLDOWN_MS`.
+ */
+export class SubscriptionAuth {
+  private readonly runtimes = new Map<string, Promise<ModelRuntime>>();
+  private readonly cooldownUntil = new Map<string, number>();
+
+  private constructor(
+    private readonly authFiles: ReadonlyMap<string, string>,
+    private readonly logger: Logger,
+  ) {}
+
+  static none(): SubscriptionAuth {
+    return new SubscriptionAuth(new Map(), NOOP_LOGGER);
+  }
+
+  static fromConfig(config: SubscriptionsConfig | undefined, logger: Logger): SubscriptionAuth {
+    if (config === undefined) {
+      return SubscriptionAuth.none();
+    }
+    if (config === null || typeof config !== "object" || Array.isArray(config)) {
+      throw new Error("subscriptions must be an object mapping provider ids to { authFile }.");
+    }
+    const authFiles = new Map<string, string>();
+    for (const [provider, entry] of Object.entries(config)) {
+      if (provider.startsWith("_comment")) {
+        continue;
+      }
+      const authFile: unknown = (entry as { authFile?: unknown } | null)?.authFile;
+      if (typeof authFile !== "string" || !authFile.trim()) {
+        throw new Error(`subscriptions.${provider}.authFile must be a non-empty path.`);
+      }
+      // The API key is the fallback, so the provider needs both kinds of login.
+      const auth = piAiModels.getProvider(provider)?.auth;
+      if (!auth?.oauth?.isSubscription || !auth.apiKey) {
+        throw new Error(`subscriptions.${provider}: provider '${provider}' has no subscription login next to an API key.`);
+      }
+      authFiles.set(provider, resolveMuaddibPath(authFile, authFile));
+    }
+    return new SubscriptionAuth(authFiles, logger);
+  }
+
+  covers(provider: string): boolean {
+    return this.authFiles.has(provider);
+  }
+
+  /**
+   * Request auth from the subscription for `provider` (its token refreshed when
+   * due), or undefined when the provider has no subscription, is cooling down,
+   * or its login cannot be resolved — the latter starts a cooldown. `signal`
+   * only cancels the wait: a refresh already under way still persists its
+   * rotated token.
+   */
+  async getAuth(provider: string, signal?: AbortSignal): Promise<ModelAuth | undefined> {
+    const authFile = this.authFiles.get(provider);
+    if (!authFile || (this.cooldownUntil.get(provider) ?? 0) > Date.now()) {
+      return undefined;
+    }
+    try {
+      let runtime = this.runtimes.get(provider);
+      if (!runtime) {
+        runtime = createOfflineModelRuntime(
+          new SubscriptionCredentialStore(new FileCredentialStore(authFile), provider),
+        );
+        this.runtimes.set(provider, runtime);
+      }
+      const resolved = await (await runtime).getAuth(provider, { signal });
+      // Without a stored login pi falls back to ambient credentials (env vars), which are not the subscription.
+      if (resolved?.source !== "OAuth") {
+        throw new Error(`${authFile} has no OAuth login for '${provider}'`);
+      }
+      this.logger.debug(`Paying ${provider} with the subscription from ${authFile}`);
+      return resolved.auth;
+    } catch (error) {
+      if (signal?.aborted) {
+        throw error;
+      }
+      this.markFailed(provider, describeError(error));
+      return undefined;
+    }
+  }
+
+  markFailed(provider: string, reason: string): void {
+    this.cooldownUntil.set(provider, Date.now() + SUBSCRIPTION_COOLDOWN_MS);
+    this.logger.warn(
+      `${provider} subscription failed; using the API key for ${SUBSCRIPTION_COOLDOWN_MS / 60_000} min: ${reason}`,
+    );
   }
 }

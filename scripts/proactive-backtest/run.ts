@@ -23,7 +23,7 @@ import { basename, dirname } from "node:path";
 
 import type { ThinkingLevel } from "@earendil-works/pi-ai";
 
-import { AuthStore } from "../../src/auth/auth-store.js";
+import { AuthStore, SubscriptionAuth } from "../../src/auth/auth-store.js";
 import { PiAiModelAdapter } from "../../src/models/pi-ai-model-adapter.js";
 import { responseText } from "../../src/agent/message.js";
 import { toMessages } from "../backtest.js";
@@ -110,7 +110,7 @@ if (existsSync(outPath)) {
   console.log(`Resuming: ${done.size} results already in ${outPath}${stale ? ` (dropping ${stale} outside current sample)` : ""}`);
 }
 
-const adapter = new PiAiModelAdapter({ authStorage: AuthStore.create(authPath.replace(/^~/, process.env.HOME ?? "~")) });
+const adapter = new PiAiModelAdapter({ authStorage: AuthStore.create(authPath.replace(/^~/, process.env.HOME ?? "~"), SubscriptionAuth.none()) });
 const silentLogger = { debug() {}, info() {}, warn() {}, error() {} };
 
 async function runOne(ex: DatasetExample): Promise<RunRecord> {

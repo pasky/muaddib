@@ -15,7 +15,8 @@ import {
   type ResourceLoader,
 } from "@earendil-works/pi-coding-agent";
 
-import type { AuthStore } from "../auth/auth-store.js";
+import type { AuthStore, SubscriptionAuth } from "../auth/auth-store.js";
+import { streamSimpleWithSubscription } from "../auth/subscription-stream.js";
 import {
   SessionLimits,
   createInternalNudgeTransform,
@@ -24,7 +25,6 @@ import {
   type ResponseTracker,
 } from "./session-limits.js";
 import { PiAiModelAdapter, type ResolvedPiAiModel } from "../models/pi-ai-model-adapter.js";
-import { piAiModels } from "../models/pi-ai-models.js";
 import type { Logger } from "../app/logging.js";
 import { currentCostSpan, currentLlmCallType, recordUsage } from "../cost/cost-span.js";
 import { safeJson } from "./debug-utils.js";
@@ -244,7 +244,7 @@ export async function createAgentSessionForInvocation(
   // the only way nothing billed escapes the budget. It bills into the span the
   // prompt runs in: a follow-up wrapped in withCostSpan(LLM_CALL_TYPE.X) is
   // billed as X.
-  const streamFn = createTracingStreamFn(logger, llmDebugMaxChars, visionState, input.systemPrompt, (message) => {
+  const streamFn = createTracingStreamFn(logger, llmDebugMaxChars, visionState, input.systemPrompt, input.authStorage.subscriptions, (message) => {
     limits.recordUsage(message.usage);
     recordUsage(currentLlmCallType(), `${message.provider}:${message.model}`, message.usage);
   });
@@ -488,11 +488,12 @@ function createTracingStreamFn(
   maxChars: number,
   visionState: { activated: boolean; model: ResolvedPiAiModel["model"] | null },
   systemPrompt: SystemPromptParts,
+  subscriptions: SubscriptionAuth,
   onResult: (message: AssistantMessage) => void,
 ): StreamFn {
   return (model, context, options) => {
     const effectiveModel = (visionState.activated && visionState.model) ? visionState.model : model;
-    const stream = piAiModels.streamSimple(effectiveModel, context, {
+    const stream = streamSimpleWithSubscription(subscriptions, effectiveModel, context, {
       ...options,
       onPayload: (payload: unknown, payloadModel) => {
         // Mutates the payload in place (pi-ai sends the object it handed us).

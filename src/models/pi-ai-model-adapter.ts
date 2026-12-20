@@ -7,6 +7,7 @@ import type {
 } from "@earendil-works/pi-ai";
 
 import type { AuthStore } from "../auth/auth-store.js";
+import { streamSimpleWithSubscription } from "../auth/subscription-stream.js";
 
 import { modelCatalog, piAiModels, refreshProviderCatalog } from "./pi-ai-models.js";
 
@@ -115,19 +116,19 @@ export class PiAiModelAdapter {
     const maxChars = Math.max(500, Math.floor(options.maxChars ?? 120_000));
 
     try {
-      const response = await piAiModels.completeSimple(
-        resolved.model,
-        context,
-        {
-          ...(options.streamOptions ?? {}),
-          apiKey: this.options.authStorage
-            ? await this.options.authStorage.getApiKey(resolved.spec.provider)
-            : undefined,
-          onPayload: (payload: unknown) => {
-            logger?.debug(`llm_io payload ${callType}`, truncateJson(payload, maxChars));
-          },
+      const streamOptions = {
+        ...(options.streamOptions ?? {}),
+        apiKey: this.options.authStorage
+          ? await this.options.authStorage.getApiKey(resolved.spec.provider)
+          : undefined,
+        onPayload: (payload: unknown) => {
+          logger?.debug(`llm_io payload ${callType}`, truncateJson(payload, maxChars));
         },
-      );
+      };
+      const subscriptions = this.options.authStorage?.subscriptions;
+      const response = subscriptions?.covers(resolved.model.provider)
+        ? await streamSimpleWithSubscription(subscriptions, resolved.model, context, streamOptions).result()
+        : await piAiModels.completeSimple(resolved.model, context, streamOptions);
 
       logger?.debug(`llm_io response ${callType}`, truncateJson(response, maxChars));
       recordUsage(callType, modelSpec, response.usage);

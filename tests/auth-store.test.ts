@@ -1,11 +1,21 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { createAssistantMessageEventStream, type AssistantMessageEvent } from "@earendil-works/pi-ai";
+import lockfile from "proper-lockfile";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { AuthStore, loadCredentialsFile, saveCredentialsFile } from "../src/auth/auth-store.js";
-import { modelCatalog } from "../src/models/pi-ai-models.js";
+import { NOOP_LOGGER } from "../src/app/logging.js";
+import {
+  AuthStore,
+  loadCredentialsFile,
+  saveCredentialsFile,
+  SubscriptionAuth,
+} from "../src/auth/auth-store.js";
+import { streamSimpleWithSubscription } from "../src/auth/subscription-stream.js";
+import { modelCatalog, piAiModels } from "../src/models/pi-ai-models.js";
+import { errorStream, makeAssistantMessage, textStream } from "./e2e/helpers.js";
 
 function makeTempDir(): string {
   return mkdtempSync(join(tmpdir(), "muaddib-auth-store-"));
@@ -56,17 +66,45 @@ describe("AuthStore", () => {
     const dir = makeTempDir();
     try {
       const path = join(dir, "auth.json");
-      const store = AuthStore.create(path);
+      const store = AuthStore.create(path, SubscriptionAuth.none());
       await store.credentials.modify("openrouter", async () => ({ type: "api_key", key: "or-key" }));
       expect(await store.getApiKey("openrouter")).toBe("or-key");
 
-      const reopened = AuthStore.create(path);
+      const reopened = AuthStore.create(path, SubscriptionAuth.none());
       expect(await reopened.credentials.read("openrouter")).toEqual({ type: "api_key", key: "or-key" });
       expect(await reopened.credentials.list()).toEqual([{ providerId: "openrouter", type: "api_key" }]);
 
       await reopened.credentials.delete("openrouter");
       expect(await store.credentials.read("openrouter")).toBeUndefined();
       expect(readFileSync(path, "utf8")).not.toContain("or-key");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("waits for another holder of the auth.json lock (e.g. pi refreshing a token) before modifying", async () => {
+    const dir = makeTempDir();
+    try {
+      const path = join(dir, "auth.json");
+      saveCredentialsFile(path, { jina: { type: "api_key", key: "jina-key" } });
+      const release = await lockfile.lock(path, { stale: 30_000 });
+      const store = AuthStore.create(path, SubscriptionAuth.none());
+      let modified = false;
+      const pending = store.credentials
+        .modify("openrouter", async () => ({ type: "api_key", key: "or-key" }))
+        .then(() => {
+          modified = true;
+        });
+
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(modified).toBe(false);
+      await release();
+      await pending;
+
+      expect(loadCredentialsFile(path)).toEqual({
+        jina: { type: "api_key", key: "jina-key" },
+        openrouter: { type: "api_key", key: "or-key" },
+      });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -188,5 +226,150 @@ describe("AuthStore model catalog bridge", () => {
 
     expect(runtime.getModel("anthropic", "claude-bridge-test-uncredentialed")).toBeDefined();
     expect(runtime.getModel("anthropic", "claude-opus-4-5")).toBeDefined();
+  });
+});
+
+describe("SubscriptionAuth", () => {
+  const openai = piAiModels.getModel("openai", "gpt-4o-mini")!;
+  const context = { messages: [] };
+  let dir: string | undefined;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    if (dir) {
+      rmSync(dir, { recursive: true, force: true });
+      dir = undefined;
+    }
+  });
+
+  /** A pi-style auth.json holding a Sign in with ChatGPT `openai` login next to an unrelated `!command` key. */
+  function piAuthFile(openaiCredential: Record<string, unknown>): string {
+    dir = makeTempDir();
+    const path = join(dir, "pi-auth.json");
+    writeFileSync(path, JSON.stringify({
+      openai: openaiCredential,
+      anthropic: { type: "api_key", key: `!touch ${join(dir, "command-ran")}` },
+    }));
+    return path;
+  }
+
+  function chatGptLogin(access: string, expires: number): Record<string, unknown> {
+    return { type: "oauth", access, refresh: "refresh-1", expires, clientId: "client-1", scopes: ["openid"] };
+  }
+
+  function subscriptionsFor(authFile: string, logger = NOOP_LOGGER): SubscriptionAuth {
+    return SubscriptionAuth.fromConfig({ openai: { authFile } }, logger);
+  }
+
+  it("rejects malformed config and providers without a subscription login", () => {
+    expect(() => SubscriptionAuth.fromConfig({ openai: { authFile: "" } }, NOOP_LOGGER)).toThrow(/authFile/);
+    expect(() => SubscriptionAuth.fromConfig({ deepseek: { authFile: "/x" } }, NOOP_LOGGER)).toThrow(/subscription login/);
+    // OpenAI Codex is subscription-only: there would be no API key to fall back on.
+    expect(() => SubscriptionAuth.fromConfig({ "openai-codex": { authFile: "/x" } }, NOOP_LOGGER)).toThrow(/API key/);
+    const documented = SubscriptionAuth.fromConfig({ _comment: "docs" } as never, NOOP_LOGGER);
+    expect(documented.covers("_comment")).toBe(false);
+  });
+
+  it("refreshes an expired login in place in the shared auth file", async () => {
+    const path = piAuthFile(chatGptLogin("stale-access", Date.now() - 1_000));
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      access_token: "fresh-access",
+      refresh_token: "refresh-2",
+      scope: "openid offline_access chatgpt.tokens.use.direct",
+      expires_in: 3600,
+    })));
+    vi.stubGlobal("fetch", fetchMock);
+
+    expect(await subscriptionsFor(path).getAuth("openai")).toEqual({ apiKey: "fresh-access" });
+
+    // The provider rotated the refresh token: pi must find the new one in its own file.
+    const stored = loadCredentialsFile(path);
+    expect(stored.openai).toMatchObject({ type: "oauth", access: "fresh-access", refresh: "refresh-2" });
+    expect(stored.anthropic).toEqual({ type: "api_key", key: `!touch ${join(dir!, "command-ran")}` });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // Other apps' credentials in the shared file are never resolved.
+    expect(existsSync(join(dir!, "command-ran"))).toBe(false);
+  });
+
+  it("does not pass off an API key stored in the shared file as the subscription", async () => {
+    const path = piAuthFile({ type: "api_key", key: "sk-pi" });
+    const warn = vi.fn();
+
+    expect(await subscriptionsFor(path, { ...NOOP_LOGGER, warn }).getAuth("openai")).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("no OAuth login for 'openai'"));
+  });
+
+  async function drain(stream: AsyncIterable<AssistantMessageEvent>): Promise<string[]> {
+    const types: string[] = [];
+    for await (const event of stream) {
+      types.push(event.type);
+    }
+    return types;
+  }
+
+  it("pays with the subscription and replays a failed attempt on the API key, then cools down", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const subscriptions = subscriptionsFor(piAuthFile(chatGptLogin("sub-token", Date.now() + 3_600_000)));
+    let subscriptionWorks = true;
+    const keys: Array<string | undefined> = [];
+    vi.spyOn(piAiModels, "streamSimple").mockImplementation((_model, _context, options) => {
+      keys.push(options?.apiKey);
+      if (options?.apiKey === "sub-token" && !subscriptionWorks) {
+        return errorStream("429 subscription_sharing_usage_limit_exceeded")();
+      }
+      return textStream(`paid by ${options?.apiKey}`)();
+    });
+    const run = async () => {
+      const stream = streamSimpleWithSubscription(subscriptions, openai, context, { apiKey: "sk-api" });
+      const events = await drain(stream);
+      const result = await stream.result();
+      return { events, text: result.content[0]?.type === "text" ? result.content[0].text : result.errorMessage };
+    };
+
+    expect(await run()).toEqual({
+      events: ["start", "text_start", "text_delta", "text_end", "done"],
+      text: "paid by sub-token",
+    });
+
+    subscriptionWorks = false;
+    expect((await run()).text).toBe("paid by sk-api");
+    expect(keys.splice(0)).toEqual(["sub-token", "sub-token", "sk-api"]);
+
+    // Cooling down: straight to the API key.
+    expect((await run()).text).toBe("paid by sk-api");
+    expect(keys.splice(0)).toEqual(["sk-api"]);
+
+    subscriptionWorks = true;
+    vi.setSystemTime(Date.now() + 11 * 60_000);
+    expect((await run()).text).toBe("paid by sub-token");
+  });
+
+  it("passes failures through when output already started or there is no API key to fall back on", async () => {
+    const subscriptions = subscriptionsFor(piAuthFile(chatGptLogin("sub-token", Date.now() + 3_600_000)));
+    const midStreamFailure = () => {
+      const stream = createAssistantMessageEventStream();
+      const partial = makeAssistantMessage("half");
+      queueMicrotask(() => {
+        stream.push({ type: "start", partial });
+        stream.push({ type: "text_start", contentIndex: 0, partial });
+        stream.push({
+          type: "error",
+          reason: "error",
+          error: { ...partial, stopReason: "error", errorMessage: "connection reset" },
+        });
+      });
+      return stream;
+    };
+    const streamSimple = vi.spyOn(piAiModels, "streamSimple").mockImplementationOnce(midStreamFailure);
+
+    const midStream = streamSimpleWithSubscription(subscriptions, openai, context, { apiKey: "sk-api" });
+    expect((await midStream.result()).errorMessage).toBe("connection reset");
+
+    streamSimple.mockImplementationOnce(errorStream("401 expired"));
+    const noFallback = streamSimpleWithSubscription(subscriptions, openai, context, {});
+    expect((await noFallback.result()).errorMessage).toBe("401 expired");
+    expect(streamSimple).toHaveBeenCalledTimes(2);
   });
 });
