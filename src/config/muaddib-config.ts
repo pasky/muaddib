@@ -217,8 +217,8 @@ export interface CostPolicyConfig {
   freeTierWindowHours?: number;
 }
 
-/** Provider id → the (e.g. pi's) auth.json holding that provider's subscription login; see `SubscriptionAuth`. */
-export type SubscriptionsConfig = Record<string, { authFile: string }>;
+/** Provider id → the (e.g. pi's) auth.json holding that provider's subscription login, and the arcs it pays for (default all); see `SubscriptionAuth`. */
+export type SubscriptionsConfig = Record<string, { authFile: string; arcs?: string[] }>;
 
 interface ChroniclerConfig {
   model?: string;

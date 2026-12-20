@@ -16,6 +16,7 @@ import lockfile from "proper-lockfile";
 import { NOOP_LOGGER, type Logger } from "../app/logging.js";
 import type { SubscriptionsConfig } from "../config/muaddib-config.js";
 import { resolveMuaddibPath } from "../config/paths.js";
+import { currentCostSpan } from "../cost/cost-span.js";
 import { modelCatalog, piAiModels } from "../models/pi-ai-models.js";
 
 export type CredentialData = Record<string, Credential>;
@@ -479,13 +480,16 @@ class SubscriptionCredentialStore implements CredentialStore {
  * refreshes take its lock, and only the configured provider's OAuth entry is
  * used. A failed subscription attempt puts the provider on its API key for
  * `SUBSCRIPTION_COOLDOWN_MS`.
+ *
+ * `arcs` limits a subscription to requests made for those arcs (the arc of the
+ * enclosing cost span) — a personal plan should not pay for everyone's chat.
  */
 export class SubscriptionAuth {
   private readonly runtimes = new Map<string, Promise<ModelRuntime>>();
   private readonly cooldownUntil = new Map<string, number>();
 
   private constructor(
-    private readonly authFiles: ReadonlyMap<string, string>,
+    private readonly subscriptions: ReadonlyMap<string, { authFile: string; arcs?: ReadonlySet<string> }>,
     private readonly logger: Logger,
   ) {}
 
@@ -498,41 +502,56 @@ export class SubscriptionAuth {
       return SubscriptionAuth.none();
     }
     if (config === null || typeof config !== "object" || Array.isArray(config)) {
-      throw new Error("subscriptions must be an object mapping provider ids to { authFile }.");
+      throw new Error("subscriptions must be an object mapping provider ids to { authFile, arcs? }.");
     }
-    const authFiles = new Map<string, string>();
+    const subscriptions = new Map<string, { authFile: string; arcs?: ReadonlySet<string> }>();
     for (const [provider, entry] of Object.entries(config)) {
       if (provider.startsWith("_comment")) {
         continue;
       }
-      const authFile: unknown = (entry as { authFile?: unknown } | null)?.authFile;
+      const { authFile, arcs } = (entry ?? {}) as { authFile?: unknown; arcs?: unknown };
       if (typeof authFile !== "string" || !authFile.trim()) {
         throw new Error(`subscriptions.${provider}.authFile must be a non-empty path.`);
+      }
+      if (arcs !== undefined && (!Array.isArray(arcs) || !arcs.every((arc) => typeof arc === "string" && arc))) {
+        throw new Error(`subscriptions.${provider}.arcs must be an array of arc names.`);
       }
       // The API key is the fallback, so the provider needs both kinds of login.
       const auth = piAiModels.getProvider(provider)?.auth;
       if (!auth?.oauth?.isSubscription || !auth.apiKey) {
         throw new Error(`subscriptions.${provider}: provider '${provider}' has no subscription login next to an API key.`);
       }
-      authFiles.set(provider, resolveMuaddibPath(authFile, authFile));
+      subscriptions.set(provider, {
+        authFile: resolveMuaddibPath(authFile, authFile),
+        ...(arcs ? { arcs: new Set(arcs as string[]) } : {}),
+      });
     }
-    return new SubscriptionAuth(authFiles, logger);
+    return new SubscriptionAuth(subscriptions, logger);
   }
 
+  /** Whether `provider` has a subscription that may pay for the current arc's requests. */
   covers(provider: string): boolean {
-    return this.authFiles.has(provider);
+    const subscription = this.subscriptions.get(provider);
+    if (!subscription) {
+      return false;
+    }
+    if (!subscription.arcs) {
+      return true;
+    }
+    const arc = currentCostSpan()?.attributes.arc;
+    return arc !== undefined && subscription.arcs.has(arc);
   }
 
   /**
    * Request auth from the subscription for `provider` (its token refreshed when
-   * due), or undefined when the provider has no subscription, is cooling down,
-   * or its login cannot be resolved — the latter starts a cooldown. `signal`
-   * only cancels the wait: a refresh already under way still persists its
-   * rotated token.
+   * due), or undefined when it does not cover the provider and arc, is cooling
+   * down, or its login cannot be resolved — the latter starts a cooldown.
+   * `signal` only cancels the wait: a refresh already under way still persists
+   * its rotated token.
    */
   async getAuth(provider: string, signal?: AbortSignal): Promise<ModelAuth | undefined> {
-    const authFile = this.authFiles.get(provider);
-    if (!authFile || (this.cooldownUntil.get(provider) ?? 0) > Date.now()) {
+    const authFile = this.subscriptions.get(provider)?.authFile;
+    if (!authFile || !this.covers(provider) || (this.cooldownUntil.get(provider) ?? 0) > Date.now()) {
       return undefined;
     }
     try {

@@ -134,8 +134,8 @@
   },
 
   "subscriptions": {
-    "_comment": "Pay a provider from a subscription login kept in another app's auth.json (here pi's \"Sign in with ChatGPT\", via `pi /login`); the provider's auth.json API key is still required, as the fallback for failed requests (usage limit, expired login).",
-    "openai": { "authFile": "~/.pi/agent/auth.json" }
+    "_comment": "Pay a provider from a subscription login kept in another app's auth.json (here pi's \"Sign in with ChatGPT\", via `pi /login`); the provider's auth.json API key is still required, as the fallback for failed requests (usage limit, expired login) and for arcs outside `arcs` (omit `arcs` to cover every arc).",
+    "openai": { "authFile": "~/.pi/agent/auth.json", "arcs": ["libera##pantheon"] }
   },
 
   "rooms": {
