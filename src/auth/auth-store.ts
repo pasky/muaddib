@@ -33,10 +33,9 @@ export function loadCredentialsFile(path: string): CredentialData {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
-  } catch (error) {
-    throw new Error(`Failed to parse ${path}: ${error instanceof Error ? error.message : String(error)}`, {
-      cause: error,
-    });
+  } catch {
+    // V8's JSON errors quote the surrounding text, which here is credentials.
+    throw new Error(`Failed to parse ${path}: not valid JSON.`);
   }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error(`Failed to parse ${path}: expected a JSON object of provider credentials.`);
@@ -399,6 +398,10 @@ export class AuthStore {
     if (credential?.type === "api_key" && credential.key) {
       return credential.key;
     }
+    // This key is what the subscription falls back to, outside its arcs too.
+    if (credential?.type === "oauth" && this.subscriptions.configures(provider)) {
+      throw new Error(`auth.json holds an OAuth login for '${provider}', which has a subscription; it needs an API key.`);
+    }
     const runtime = await this.getModelRuntime();
     const resolved = await runtime.getAuth(provider);
     return resolved?.auth.apiKey;
@@ -509,7 +512,10 @@ export class SubscriptionAuth {
       if (provider.startsWith("_comment")) {
         continue;
       }
-      const { authFile, arcs } = (entry ?? {}) as { authFile?: unknown; arcs?: unknown };
+      const { authFile, arcs, ...unknown } = (entry ?? {}) as { authFile?: unknown; arcs?: unknown };
+      if (Object.keys(unknown).length > 0) {
+        throw new Error(`subscriptions.${provider}: unknown field(s) ${Object.keys(unknown).join(", ")}.`);
+      }
       if (typeof authFile !== "string" || !authFile.trim()) {
         throw new Error(`subscriptions.${provider}.authFile must be a non-empty path.`);
       }
@@ -527,6 +533,10 @@ export class SubscriptionAuth {
       });
     }
     return new SubscriptionAuth(subscriptions, logger);
+  }
+
+  configures(provider: string): boolean {
+    return this.subscriptions.has(provider);
   }
 
   /** Whether `provider` has a subscription that may pay for the current arc's requests. */
@@ -566,6 +576,10 @@ export class SubscriptionAuth {
       // Without a stored login pi falls back to ambient credentials (env vars), which are not the subscription.
       if (resolved?.source !== "OAuth") {
         throw new Error(`${authFile} has no OAuth login for '${provider}'`);
+      }
+      // Header-only logins (e.g. Kimi) would need pi-ai's provider transport, which the replay bypasses.
+      if (!resolved.auth.apiKey) {
+        throw new Error(`the '${provider}' login yields no API token; only token-based subscriptions are supported`);
       }
       this.logger.debug(`Paying ${provider} with the subscription from ${authFile}`);
       return resolved.auth;

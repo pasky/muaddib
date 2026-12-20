@@ -51,8 +51,10 @@ describe("loadCredentialsFile / saveCredentialsFile", () => {
     const dir = makeTempDir();
     try {
       const corrupt = join(dir, "auth.json");
-      writeFileSync(corrupt, "{not json");
+      writeFileSync(corrupt, '{"openai": {"key": sk-secret}}');
       expect(() => loadCredentialsFile(corrupt)).toThrow(/Failed to parse/);
+      // The parse error must not quote the file's credentials.
+      expect(() => loadCredentialsFile(corrupt)).not.toThrow(/sk-secret/);
       const array = join(dir, "array.json");
       writeFileSync(array, "[]");
       expect(() => loadCredentialsFile(array)).toThrow(/JSON object/);
@@ -271,6 +273,9 @@ describe("SubscriptionAuth", () => {
     expect(() => SubscriptionAuth.fromConfig({ "openai-codex": { authFile: "/x" } }, NOOP_LOGGER)).toThrow(/API key/);
     expect(() => SubscriptionAuth.fromConfig({ openai: { authFile: "/x", arcs: "a##b" as never } }, NOOP_LOGGER))
       .toThrow(/arcs/);
+    // A typo must not silently widen the subscription to every arc.
+    expect(() => SubscriptionAuth.fromConfig({ openai: { authFile: "/x", arc: ["a##b"] } as never }, NOOP_LOGGER))
+      .toThrow(/unknown field.*arc/);
     const documented = SubscriptionAuth.fromConfig({ _comment: "docs" } as never, NOOP_LOGGER);
     expect(documented.covers("_comment")).toBe(false);
   });
@@ -347,6 +352,13 @@ describe("SubscriptionAuth", () => {
     subscriptionWorks = true;
     vi.setSystemTime(Date.now() + 11 * 60_000);
     expect((await run()).text).toBe("paid by sub-token");
+  });
+
+  it("refuses an OAuth login as the fallback key, which would bypass the arc whitelist", async () => {
+    const subscriptions = subscriptionsFor(piAuthFile(chatGptLogin("sub-token", Date.now() + 3_600_000)));
+    const store = AuthStore.inMemory({ openai: chatGptLogin("muaddib-token", Date.now() + 3_600_000) as never }, subscriptions);
+
+    await expect(store.getApiKey("openai")).rejects.toThrow(/needs an API key/);
   });
 
   it("pays only for the whitelisted arcs' requests", async () => {
