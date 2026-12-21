@@ -52,6 +52,7 @@ import {
   createVmSession,
 } from "../gondolin/index.js";
 import { resolveSshTargets } from "../gondolin/env.js";
+import { readContainedFile } from "../gondolin/fs.js";
 
 // ── Public API ─────────────────────────────────────────────────────────────
 
@@ -102,8 +103,23 @@ export function createGondolinTools(options: GondolinToolsOptions): ToolSet {
   });
   const { sessionDir, sessionRecordDir } = vmSession;
 
+  const memoryGuard = createMemoryOverwriteGuard(arc);
+  if (!skipMemory) {
+    memoryGuard.noteShown("/workspace/MEMORY.md", loadArcMemoryFile(arc));
+    if (nick) memoryGuard.noteShown(`/workspace/users/${nick}.md`, loadArcUserMemoryFile(arc, nick));
+  }
+
   const readOps = createVmReadOps(vmSession, vmOpTimeoutMs, logger);
-  const piReadTool = createReadTool(sessionDir, { operations: readOps });
+  const piReadTool = createReadTool(sessionDir, {
+    operations: {
+      ...readOps,
+      readFile: async (path: string) => {
+        const content = await readOps.readFile(path);
+        memoryGuard.noteShown(path, content.toString("utf8"));
+        return content;
+      },
+    },
+  });
 
   // Wrap write/edit operations so that VFS writes run within the threadId
   // async context.  This lets ArcEventsWatcher auto-populate threadId on
@@ -111,16 +127,24 @@ export function createGondolinTools(options: GondolinToolsOptions): ToolSet {
   const rawWriteOps = createVmWriteOps(vmSession, vmOpTimeoutMs);
   const threadAwareWriteOps = {
     ...rawWriteOps,
-    writeFile: (path: string, content: string) =>
-      runWithThreadId(options.threadId, () => rawWriteOps.writeFile(path, content)),
+    writeFile: async (path: string, content: string) => {
+      if (!memoryGuard.isUpToDate(path)) {
+        throw new Error(`${path} already exists with content you have not seen (or that changed since); writing it would lose those notes. Read it, then add to it with the edit tool, keeping the notes that are still valid.`);
+      }
+      await runWithThreadId(options.threadId, () => rawWriteOps.writeFile(path, content));
+      memoryGuard.noteShown(path, content);
+    },
   };
   const piWriteTool = createWriteTool(sessionDir, { operations: threadAwareWriteOps });
 
   const rawEditOps = createVmEditOps(vmSession, vmOpTimeoutMs, logger);
   const threadAwareEditOps = {
     ...rawEditOps,
-    writeFile: (path: string, content: string) =>
-      runWithThreadId(options.threadId, () => rawEditOps.writeFile(path, content)),
+    writeFile: async (path: string, content: string) => {
+      const upToDate = memoryGuard.isUpToDate(path);
+      await runWithThreadId(options.threadId, () => rawEditOps.writeFile(path, content));
+      if (upToDate) memoryGuard.noteShown(path, content);
+    },
   };
   const piEditTool = createEditTool(sessionDir, { operations: threadAwareEditOps });
 
@@ -154,6 +178,31 @@ export function createGondolinTools(options: GondolinToolsOptions): ToolSet {
   const dispose = () => checkpointGondolinArc(arc, logger);
 
   return { tools, dispose, systemPromptSuffix, systemPromptRunContext, sessionRecordDir };
+}
+
+// ── Memory overwrite guard ──────────────────────────────────────────────────
+
+const MEMORY_FILE = /^\/workspace\/(MEMORY(_OVERFLOW)?\.md|users\/[^/]+\.md|skills\/[^/]+\/SKILL\.md)$/;
+
+/**
+ * Tracks which memory file contents the agent has been shown, so that the write tool can
+ * refuse to replace others. Only MEMORY.md and the current user's file are in the prompt:
+ * agents taking a note about someone else used to replace that user's whole file with it,
+ * not knowing that it existed.
+ */
+function createMemoryOverwriteGuard(arc: string) {
+  const shown = new Map<string, string>();
+  return {
+    noteShown(path: string, content: string): void {
+      if (MEMORY_FILE.test(path)) shown.set(path, content);
+    },
+    /** True unless `path` is a memory file with content other than what was last shown. */
+    isUpToDate(path: string): boolean {
+      if (!MEMORY_FILE.test(path)) return true;
+      const current = readContainedFile(getArcWorkspacePath(arc), posix.relative("/workspace", path));
+      return !current?.trim() || current === shown.get(path);
+    },
+  };
 }
 
 // ── System prompt construction ──────────────────────────────────────────────

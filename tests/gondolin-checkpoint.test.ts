@@ -1435,6 +1435,79 @@ describe("gondolin — MEMORY.md in systemPromptSuffix", () => {
   });
 });
 
+describe("gondolin — write tool and memory files", () => {
+  const arc = "memory-overwrite-arc";
+  const workspacePath = getArcWorkspacePath(arc);
+  const hostPath = (vmPath: string) => vmPath.replace(/^\/workspace/, workspacePath);
+  const memory = (name: string) => readFileSync(join(workspacePath, name), "utf8");
+
+  async function memoryTools(options: { skipMemory?: boolean } = {}) {
+    rmSync(workspacePath, { recursive: true, force: true });
+    mkdirSync(join(workspacePath, "users"), { recursive: true });
+    writeFileSync(join(workspacePath, "MEMORY.md"), "shared notes");
+    writeFileSync(join(workspacePath, "users/alice.md"), "alice notes");
+    writeFileSync(join(workspacePath, "users/bob.md"), "bob notes");
+    await registerFakeVm(Object.assign(makeFakeVm(), {
+      fs: {
+        readFile: async (path: string) => readFileSync(hostPath(path)),
+        writeFile: async (path: string, content: string) => writeFileSync(hostPath(path), content),
+      },
+    }));
+    const { tools } = createGondolinTools({ arc, config: gondolinConfig, nick: "alice", ...options });
+    const run = (name: string, args: object) =>
+      tools.find((t) => t.name === name)!.execute("id", args, new AbortController().signal, () => {});
+    return {
+      read: (path: string) => run("read", { path }),
+      write: (path: string, content: string) => run("write", { path, content }),
+      edit: (path: string, oldText: string, newText: string) => run("edit", { path, edits: [{ oldText, newText }] }),
+    };
+  }
+
+  it("refuses to replace another user's file until it was read", async () => {
+    const { read, write } = await memoryTools();
+    await expect(write("/workspace/users/bob.md", "new")).rejects.toThrow(/already exists.*edit/);
+    expect(memory("users/bob.md")).toBe("bob notes");
+
+    await read("/workspace/users/bob.md");
+    await write("/workspace/users/bob.md", "bob notes, condensed");
+    await write("/workspace/users/bob.md", "bob notes, condensed again");
+    expect(memory("users/bob.md")).toBe("bob notes, condensed again");
+  });
+
+  it("allows replacing files shown in the prompt, also after the session's own edit", async () => {
+    const { write, edit } = await memoryTools();
+    await write("/workspace/MEMORY.md", "shared, condensed");
+    await edit("/workspace/users/alice.md", "alice", "Alice");
+    await write("/workspace/users/alice.md", "Alice, condensed");
+    expect(memory("MEMORY.md")).toBe("shared, condensed");
+    expect(memory("users/alice.md")).toBe("Alice, condensed");
+  });
+
+  it("refuses when the file changed since it was shown, or was never shown", async () => {
+    const { write } = await memoryTools();
+    writeFileSync(join(workspacePath, "users/alice.md"), "alice notes\nadded by a concurrent session");
+    await expect(write("/workspace/users/alice.md", "new")).rejects.toThrow(/already exists/);
+
+    const hidden = await memoryTools({ skipMemory: true });
+    await expect(hidden.write("/workspace/MEMORY.md", "new")).rejects.toThrow(/already exists/);
+  });
+
+  it("an edit of an unseen file does not count as having seen it", async () => {
+    const { write, edit } = await memoryTools();
+    await edit("/workspace/users/bob.md", "bob", "Bob");
+    await expect(write("/workspace/users/bob.md", "new")).rejects.toThrow(/already exists/);
+  });
+
+  it("leaves new memory files and all other files alone", async () => {
+    const { write } = await memoryTools();
+    writeFileSync(join(workspacePath, "report.md"), "old report");
+    await write("/workspace/users/carol.md", "carol notes");
+    await write("/workspace/report.md", "new report");
+    expect(memory("users/carol.md")).toBe("carol notes");
+    expect(memory("report.md")).toBe("new report");
+  });
+});
+
 // ── Arc info in system prompt suffix ──────────────────────────────────────
 
 describe("gondolin — arc info in systemPromptSuffix", () => {
