@@ -483,6 +483,25 @@ function withSequentialTimestamps(contextMessages: Message[]): Message[] {
   return contextMessages.map((message, index) => ({ ...message, timestamp: now + index }));
 }
 
+interface PiMessagesPayload {
+  context: { messages: Message[] };
+}
+
+/**
+ * pi-messages (Radius) serializes messages verbatim, unlike other APIs. Tool
+ * result `details` are for us, not the model: host paths, local diffs.
+ */
+function withoutToolResultDetails(payload: PiMessagesPayload): PiMessagesPayload {
+  const messages = payload.context.messages.map((message) => {
+    if (message.role !== "toolResult") {
+      return message;
+    }
+    const { details: _details, ...sent } = message;
+    return sent;
+  });
+  return { ...payload, context: { ...payload.context, messages } };
+}
+
 function createTracingStreamFn(
   logger: Logger,
   maxChars: number,
@@ -503,7 +522,11 @@ function createTracingStreamFn(
             ?.supportsLongCacheRetention !== false;
           applyAnthropicSystemPromptCacheTiers(payload as AnthropicCachePayload, systemPrompt, supportsLongCache);
         }
-        logger.debug("llm_io payload agent_stream", safeJson(payload, maxChars));
+        const sentPayload = payloadModel.api === "pi-messages"
+          ? withoutToolResultDetails(payload as PiMessagesPayload)
+          : payload;
+        logger.debug("llm_io payload agent_stream", safeJson(sentPayload, maxChars));
+        return sentPayload;
       },
     });
     // result() only ever resolves (pi-ai reports failures as a final message

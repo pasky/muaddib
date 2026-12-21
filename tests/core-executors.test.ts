@@ -1717,7 +1717,55 @@ process.stdout.write("JPEG-WATERMARKED");
     ).rejects.toThrow("generate_image tool requires tools.imageGen.model configuration.");
   });
 
-  it("generate_image rejects non-openrouter model providers", async () => {
+  it("generate_image uses the Radius image API for radius models", async () => {
+    const { artifactsPath } = await makeArtifactsDir();
+    let requestBody: any = null;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "https://assets.example/ref.png") {
+        return new Response(Uint8Array.from([1, 2, 3]), { headers: { "content-type": "image/png" } });
+      }
+      expect(url).toBe("https://radius.pi.dev/v1/image");
+      expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer radius-key-123");
+      requestBody = JSON.parse(String(init?.body));
+      return Response.json({
+        output: [{ type: "text", text: "Here you go" }, { type: "image", data: "QUJD", mimeType: "image/png" }],
+        usage: {
+          input: 5, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 15,
+          cost: { input: 0.01, output: 0.03, cacheRead: 0, cacheWrite: 0, total: 0.04 },
+        },
+      });
+    });
+    const executors = createDefaultToolExecutors({
+      toolsConfig: {
+        artifacts: { path: artifactsPath, url: "https://example.com/artifacts" },
+        imageGen: { model: "radius:gemini-nano-banana-3" },
+      },
+    });
+
+    const result = await withCostSpan("execute", { arc: TEST_ARC }, async (span) => {
+      const output = await executors.generateImage({ prompt: "Draw a cat", image_urls: ["https://assets.example/ref.png"] });
+      expect(span.allEntries()).toMatchObject([
+        { model: "radius:gemini-nano-banana-3", usage: { input: 5, output: 10, totalTokens: 15, cost: { total: 0.04 } } },
+      ]);
+      return output;
+    });
+    expect(result.images).toMatchObject([{ data: "QUJD", mimeType: "image/png" }]);
+    expect(requestBody).toEqual({
+      model: "gemini-nano-banana-3",
+      context: { input: [{ type: "text", text: "Draw a cat" }, { type: "image", data: "AQID", mimeType: "image/png" }] },
+    });
+  });
+
+  it("generate_image reports Radius errors", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({ error: { message: "blocked by safety filter", code: "refused" } }, { status: 400 }));
+    const executors = createDefaultToolExecutors({ toolsConfig: { imageGen: { model: "radius:gemini-nano-banana-3" } } });
+    await expect(executors.generateImage({ prompt: "x" }))
+      .rejects.toThrow(/Image generation failed: Radius HTTP 400: .*blocked by safety filter/);
+  });
+
+  it("generate_image rejects unsupported model providers", async () => {
     const executors = createDefaultToolExecutors({
       toolsConfig: { imageGen: { model: "openai:gpt-image-1" } },
       authStorage: AuthStore.inMemory({ openai: { type: "api_key", key: "demo" } }),
@@ -1727,7 +1775,7 @@ process.stdout.write("JPEG-WATERMARKED");
       executors.generateImage({
         prompt: "Draw a cat",
       }),
-    ).rejects.toThrow("tools.imageGen.model must use openrouter provider");
+    ).rejects.toThrow("tools.imageGen.model must use the radius or openrouter provider, got: openai");
   });
 
   it("generate_image errors when OpenRouter returns no images", async () => {

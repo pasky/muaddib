@@ -1084,6 +1084,36 @@ describe("createAgentSessionForInvocation", () => {
   }));
 });
 
+describe("pi-messages payloads", () => {
+  it("omits host-only tool result details without touching the session's messages", () => inCostSpan(async () => {
+    const toolResult = { role: "toolResult", content: [{ type: "text", text: "ok" }], details: { path: "/host/secret" } };
+    const payload = { model: "m", context: { messages: [{ role: "user", content: "hi" }, toolResult] } };
+    let sent: any;
+    mockState.streamSimpleMock.mockImplementationOnce((model: any, _context: unknown, options: any) => {
+      sent = options.onPayload(payload, model);
+      return { stream: true, result: () => new Promise(() => {}) };
+    });
+    const resolved = {
+      spec: { provider: "radius", modelId: "m" },
+      model: { provider: "radius", id: "m", api: "pi-messages" },
+    };
+    const ctx = await createAgentSessionForInvocation({
+      model: "radius:m",
+      systemPrompt: { mode: "You are muaddib." },
+      tools: [],
+      authStorage: fakeAuthStore(),
+      modelAdapter: { resolve: vi.fn(() => resolved) } as any,
+    } as any);
+    (ctx.agent as any).config.streamFn(resolved.model, { messages: [] }, {});
+
+    expect(sent).toEqual({
+      model: "m",
+      context: { messages: [{ role: "user", content: "hi" }, { role: "toolResult", content: toolResult.content }] },
+    });
+    expect(toolResult.details).toEqual({ path: "/host/secret" });
+  }));
+});
+
 describe("Anthropic system prompt cache tiers", () => {
   const parts = { mode: "You are muaddib.", arc: "Filesystem: ...\n<memory>m</memory>", run: "Current time: 2026-11-04 12:00 UTC." };
   const joined = "You are muaddib.\n\nFilesystem: ...\n<memory>m</memory>\n\nCurrent time: 2026-11-04 12:00 UTC.";

@@ -2,6 +2,11 @@ import { parseModelSpec } from "../models/model-spec.js";
 import { piAiModels } from "../models/pi-ai-models.js";
 import { normalizeOpenRouterModelId } from "../models/provider-overrides.js";
 
+/** Move only operator-billed Radius models to the BYOK user's OpenRouter key. */
+export function remapRadiusToOpenRouter(modelSpec: string): string {
+  return parseModelSpec(modelSpec).provider === "radius" ? remapToOpenRouter(modelSpec) : modelSpec;
+}
+
 export function remapToOpenRouter(modelSpec: string): string {
   const parsed = parseModelSpec(modelSpec);
   if (parsed.provider === "openrouter") {

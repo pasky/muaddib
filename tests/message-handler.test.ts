@@ -1740,6 +1740,57 @@ describe("RoomMessageHandler", () => {
     }
   });
 
+  it("never routes a BYOK user's tools or refusal fallbacks to the operator's Radius key", async () => {
+    const history = createTempHistoryStore(40);
+    await history.initialize();
+    const muaddibHome = await mkdtemp(join(tmpdir(), "muaddib-byok-radius-"));
+    try {
+      saveCredentialsFile(join(muaddibHome, "users", buildArc("libera", "alice"), "auth.json"), {
+        openrouter: { type: "api_key", key: "sk-or-v1-user" },
+      });
+      const config = structuredClone(roomConfig) as any;
+      config.command.modes.serious.refusalFallbackModels = ["openai:gpt-4o", "radius:gemini-4-neon"];
+      const runs: Array<{ tools: string; refusal: string[] }> = [];
+      const handler = createHandler({
+        roomConfig: config,
+        history,
+        muaddibHome,
+        configData: {
+          agent: {
+            refusalFallbackModels: [],
+            tools: { deepResearch: { model: "radius:gemini-4-neon" }, imageGen: { model: "radius:gemini-nano-banana-3" } },
+          },
+        },
+        classifyMode: async () => "EASY_SERIOUS",
+        runnerFactory: (input: any) => ({
+          prompt: async (_prompt: string, options: any) => {
+            runs.push({
+              tools: input.toolSet.tools.map((tool: any) => tool.description).join("\n"),
+              refusal: options.refusalFallbackModels,
+            });
+            const result = makeRunnerResult("done");
+            await input.onResponse(result.text, { interim: false });
+            return result;
+          },
+        }),
+      } as any);
+      const sendResponse = async () => {};
+      await handler.handleIncomingMessage(makeMessage("!s hello", { isDirect: true }), { sendResponse });
+      await handler.handleIncomingMessage(makeMessage("!s hello", { isDirect: true, nick: "bob" }), { sendResponse });
+
+      expect(runs).toHaveLength(2);
+      const [byok, regular] = runs;
+      expect(byok.refusal).toEqual(["openai:gpt-4o", "openrouter:google/gemini-4-neon"]);
+      expect(byok.tools).toContain("openrouter:google/gemini-nano-banana-3");
+      expect(byok.tools).not.toContain("radius:");
+      expect(regular.refusal).toEqual(["openai:gpt-4o", "radius:gemini-4-neon"]);
+      expect(regular.tools).toContain("radius:gemini-nano-banana-3");
+    } finally {
+      await rm(muaddibHome, { recursive: true, force: true });
+      await history.close();
+    }
+  });
+
   it("!setmodel requires BYOK-active key", async () => {
     const history = createTempHistoryStore(40);
     await history.initialize();
