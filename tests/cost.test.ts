@@ -37,6 +37,12 @@ describe("remapToOpenRouter", () => {
     );
   });
 
+  it("maps Radius models, whose ids carry no lab, to the OpenRouter id", () => {
+    expect(remapToOpenRouter("radius:gemini-4-neon")).toBe("openrouter:google/gemini-4-neon");
+    expect(remapToOpenRouter("radius:claude-opus-4-8")).toBe("openrouter:anthropic/claude-opus-4.8");
+    expect(() => remapToOpenRouter("radius:no-such-model")).toThrow("No OpenRouter equivalent for 'radius:no-such-model'");
+  });
+
   it("leaves OpenRouter specs unchanged", () => {
     expect(remapToOpenRouter("openrouter:anthropic/claude-sonnet-4")).toBe(
       "openrouter:anthropic/claude-sonnet-4",

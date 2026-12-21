@@ -168,7 +168,7 @@ export function resolveProviderOverrideModel(
  * while OpenRouter uses dots (e.g. `anthropic/claude-opus-4.6`).
  * This converts digit-hyphen-digit sequences to digit-dot-digit.
  */
-function normalizeOpenRouterModelId(modelId: string): string {
+export function normalizeOpenRouterModelId(modelId: string): string {
   return modelId.replace(/(\d)-(\d)/g, "$1.$2");
 }
 

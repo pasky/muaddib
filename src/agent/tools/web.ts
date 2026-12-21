@@ -24,6 +24,8 @@ export type VisitWebpageExecutor = (url: string, query?: string) => Promise<Visi
 
 const DEFAULT_WEB_CONTENT_LIMIT = 40_000;
 const DEFAULT_IMAGE_LIMIT = 3_500_000;
+/** Error bodies can be whole HTML pages; only the start is useful to the model. */
+const ERROR_BODY_LIMIT = 2_000;
 
 const RADIUS_API_BASE = "https://radius.pi.dev/v1";
 
@@ -357,7 +359,7 @@ export function createDefaultVisitWebpageExecutor(
 
       if (!response.ok) {
         const errorBody = (await response.text()).trim();
-        throw new Error(`visit_webpage failed: HTTP ${response.status}: ${errorBody}`);
+        throw new Error(`visit_webpage failed: HTTP ${response.status}: ${errorBody.slice(0, ERROR_BODY_LIMIT)}`);
       }
 
       const rawContentType = (response.headers.get("content-type") ?? "").toLowerCase();
@@ -519,7 +521,7 @@ async function radiusPost<T>(
 
     const text = await response.text();
     if (!response.ok) {
-      throw new Error(`${toolName} failed: Radius HTTP ${response.status}: ${text.trim()}`);
+      throw new Error(`${toolName} failed: Radius HTTP ${response.status}: ${text.trim().slice(0, ERROR_BODY_LIMIT)}`);
     }
     try {
       return JSON.parse(text) as T;

@@ -1338,6 +1338,18 @@ describe("core tool executors visit_webpage exact http_headers support", () => {
     expect(result).toContain("secret data");
   });
 
+  it("visit_webpage truncates error pages from direct fetches", async () => {
+    const targetUrl = "https://secret.example.com/api/data";
+    await trustUrl(targetUrl);
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("e".repeat(100_000), { status: 500 }));
+    const executors = createDefaultToolExecutors({
+      secrets: { http_headers: { [targetUrl]: { "X-Secret-Key": "k" } } },
+    });
+    const error = await executors.visitWebpage(targetUrl).then(() => undefined, (e: Error) => e);
+    expect(error?.message).toContain("visit_webpage failed: HTTP 500: eee");
+    expect(error!.message.length).toBeLessThan(3000);
+  });
+
   it("visit_webpage matches exact http_headers regardless of URL fragment", async () => {
     const targetUrl = "https://secret.example.com/api/data";
     await trustUrl(targetUrl);

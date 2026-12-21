@@ -15,12 +15,14 @@ export type ChatRole = "user" | "assistant";
 /**
  * Construct stub fields for AssistantMessage objects created from persisted context.
  * Returns fresh nested objects on each call to avoid accidental shared mutations.
+ * The identity is a placeholder no real model matches; it must be non-empty,
+ * as Radius' pi-messages gateway rejects the whole request otherwise.
  */
 export function createStubAssistantFields(): Pick<AssistantMessage, "api" | "provider" | "model" | "usage" | "stopReason"> {
   return {
-    api: "",
-    provider: "",
-    model: "",
+    api: "history",
+    provider: "history",
+    model: "history",
     usage: {
       input: 0,
       output: 0,
