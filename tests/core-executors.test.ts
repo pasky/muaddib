@@ -1773,7 +1773,7 @@ process.stdout.write("JPEG-WATERMARKED");
 
   it("generate_image prices Radius usage from the catalog when no cost is reported", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({
-      output: [], usage: { input: 0, output: 1_000_000, cacheRead: 0, cacheWrite: 0, totalTokens: 1_000_000 },
+      output: [], usage: { input: 0, output: 1_000_000, cacheRead: 0, cacheWrite: 0, totalTokens: 1_000_000, cost: {} },
     }));
     const executors = createDefaultToolExecutors({ toolsConfig: { imageGen: { model: "radius:gemini-nano-banana-3" } } });
     await withCostSpan("execute", { arc: TEST_ARC }, async (span) => {

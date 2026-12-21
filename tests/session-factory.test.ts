@@ -489,6 +489,13 @@ describe("createAgentSessionForInvocation", () => {
     expect(mockState.streamSimpleMock).toHaveBeenCalledTimes(1);
     expect(mockState.streamSimpleMock.mock.calls[0][0]).toBe(visionModel);
 
+    // A later refusal fallback replaces the vision model: pi resolves the new
+    // provider's key, which must not be sent to the vision model's provider.
+    const refusalModel = { provider: "deepseek", id: "deepseek-v4-pro" };
+    ctx.switchModel({ spec: { provider: "deepseek", modelId: "deepseek-v4-pro" }, model: refusalModel } as any);
+    agent.config.streamFn(refusalModel, { messages: [] }, {});
+    expect(mockState.streamSimpleMock.mock.lastCall![0]).toBe(refusalModel);
+
     // Turn 1 (toolUse, 3000 context tokens): peak=3000 < maxContextLength=5000 → no limit
     await emitTurn(session, {
       type: "turn_end",

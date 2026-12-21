@@ -238,8 +238,10 @@ async function generateViaRadius(request: ImageGenerationRequest): Promise<Image
   }) as RadiusImageResponse;
   const images = payload.output.flatMap((block) =>
     block.type === "image" ? [{ b64Data: block.data, mediaType: normalizeMimeType(block.mimeType) }] : []);
-  const usage: Usage = { ...emptyUsage(), ...payload.usage };
-  if (payload.usage && !payload.usage.cost) {
+  const reportedCost = payload.usage?.cost;
+  const hasCost = Number.isFinite(reportedCost?.total);
+  const usage: Usage = { ...emptyUsage(), ...payload.usage, cost: { ...emptyUsage().cost, ...(hasCost ? reportedCost : {}) } };
+  if (payload.usage && !hasCost) {
     const model = piAiModels.getModelsOfType("image", "radius").find(({ id }) => id === request.modelId);
     if (model) {
       calculateCost(model, usage);

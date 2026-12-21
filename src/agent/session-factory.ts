@@ -325,6 +325,9 @@ export async function createAgentSessionForInvocation(
 
   const switchModel = (resolved: ResolvedPiAiModel): void => {
     agent.state.model = resolved.model;
+    if (visionState.activated) {
+      visionState.model = resolved.model;
+    }
     if (sessionFile) {
       sessionManager.appendModelChange(resolved.spec.provider, resolved.spec.modelId);
     }

@@ -152,17 +152,26 @@ export class SessionRunner {
     this.llmDebugMaxChars = Math.max(500, Math.floor(options.llmDebugMaxChars ?? 120_000));
   }
 
-  async prompt(prompt: string, promptOptions: PromptOptions = {}): Promise<PromptResult> {
-    const payable = (spec: string) => payableModelSpec(spec, this.options.authStorage);
+  /** Fallback models for a BYOK store, see payableModelSpec; unchanged for everyone else. */
+  private withPayableModels(options: PromptOptions): PromptOptions {
+    const { authStorage } = this.options;
+    if (!authStorage.openRouterOverridden) {
+      return options;
+    }
+    const payable = (spec: string) => payableModelSpec(spec, authStorage);
     // Two configured specs can become the same payable one; never retry a model that just refused.
     const payableChain = (specs: string[] | undefined) =>
       specs && [...new Set(specs.map(payable))].filter((spec) => spec !== this.model);
-    const options: PromptOptions = {
-      ...promptOptions,
-      visionFallbackModel: promptOptions.visionFallbackModel && payable(promptOptions.visionFallbackModel),
-      refusalFallbackModels: payableChain(promptOptions.refusalFallbackModels),
-      overloadFallbackModels: payableChain(promptOptions.overloadFallbackModels),
+    return {
+      ...options,
+      visionFallbackModel: options.visionFallbackModel && payable(options.visionFallbackModel),
+      refusalFallbackModels: payableChain(options.refusalFallbackModels),
+      overloadFallbackModels: payableChain(options.overloadFallbackModels),
     };
+  }
+
+  async prompt(prompt: string, promptOptions: PromptOptions = {}): Promise<PromptResult> {
+    let options = promptOptions;
     const toolSet = this.options.toolSet;
     const run = [toolSet?.systemPromptRunContext, this.options.systemPromptRunContext]
       .filter(Boolean)
@@ -174,6 +183,7 @@ export class SessionRunner {
     };
     let sessionCtx: Awaited<ReturnType<typeof createAgentSessionForInvocation>>;
     try {
+      options = this.withPayableModels(promptOptions);
       sessionCtx = await createAgentSessionForInvocation({
         model: this.model,
         systemPrompt,
