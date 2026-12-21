@@ -1971,6 +1971,16 @@ describe("buildMemoryUpdatePrompt", () => {
     expect(prompt).toContain("/workspace/users/alice.md");
   });
 
+  it("routes topic facts to knowledge skills, and mentions the user file only when there is a user", () => {
+    const withUser = buildMemoryUpdatePrompt("memory-routing-arc", undefined, undefined, "alice");
+    expect(withUser).toContain("/workspace/skills/kb-<topic>/SKILL.md");
+    expect(withUser).toContain("only to alice: /workspace/users/alice.md");
+
+    const withoutUser = buildMemoryUpdatePrompt("memory-routing-arc");
+    expect(withoutUser).toContain("/workspace/skills/kb-<topic>/SKILL.md");
+    expect(withoutUser).not.toContain("/workspace/users/");
+  });
+
   it("shows empty per-user memory placeholder when user file does not exist", () => {
     const arc = "memory-user-empty-arc";
     const workspacePath = getArcWorkspacePath(arc);
