@@ -22,11 +22,8 @@ const originalRadiusRetryDelays = [...radiusRetryConfig.delaysMs];
 const RADIUS_SEARCH_URL = "https://radius.pi.dev/v1/search";
 const RADIUS_FETCH_URL = "https://radius.pi.dev/v1/web_fetch";
 
-function radiusFetchResponse(fullContent: string, warnings?: string[]): Response {
-  return Response.json({
-    results: [{ url: "https://example.com/", text: "excerpt", fullContent, ...(warnings ? { warnings } : {}) }],
-    errors: [],
-  });
+function radiusFetchResponse(fullContent: string): Response {
+  return Response.json({ results: [{ url: "https://example.com/", text: "excerpt", fullContent }], errors: [] });
 }
 const originalMuaddibHome = process.env.MUADDIB_HOME;
 const TEST_ARC = "test-arc";
@@ -665,7 +662,7 @@ describe("core tool executors web_search support", () => {
       return Response.json({
         results: [
           { url: "https://example.com/docs?topic=felines", title: "Cats", text: "All about cats", publishDate: "2026-12-01" },
-          { url: "not a url", title: "Junk", text: "ignored for trust" },
+          { url: "ftp://example.org/file", title: "FTP", text: "ignored for trust" },
         ],
       });
     });
@@ -674,7 +671,7 @@ describe("core tool executors web_search support", () => {
     const result = await executors.webSearch("cats");
     expect(result).toBe(
       "## Search Results\n\n### Cats\nURL: https://example.com/docs?topic=felines\nPublished: 2026-12-01\nAll about cats" +
-      "\n\n### Junk\nURL: not a url\nignored for trust",
+      "\n\n### FTP\nURL: ftp://example.org/file\nignored for trust",
     );
     expect(await isUrlTrustedInArc(TEST_ARC, "https://example.com/docs?another=1")).toBe(true);
   });
@@ -790,16 +787,59 @@ describe("core tool executors visit_webpage support", () => {
           output: "full",
           objective: "pricing",
         });
-        return radiusFetchResponse("# Page Title\nSome content", ["Page may be incomplete"]);
+        return radiusFetchResponse("# Page Title\nSome content");
       }
       throw new Error(`Unexpected URL: ${url}`);
     });
 
     const executors = createDefaultToolExecutors({});
-    const result = await executors.visitWebpage("https://example.com/page", "pricing");
+    const result = await executors.visitWebpage("https://example.com/page#section-2", "pricing");
+    expect(result).toBe("## Content from https://example.com/page#section-2\n\n# Page Title\nSome content");
+  });
+
+  it("visit_webpage keeps Radius warnings and final URL outside transcription, falling back to excerpts", async () => {
+    await trustUrl("https://example.com/page");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "HEAD") {
+        return new Response("", { status: 200, headers: { "content-type": "text/html" } });
+      }
+      return Response.json({
+        results: [{
+          url: "https://example.com/page",
+          finalUrl: "https://other.example.org/landing",
+          text: "Excerpt only",
+          fullContent: "  ",
+          warnings: ["Page may be incomplete"],
+        }],
+        errors: [],
+      });
+    });
+    const modelAdapter = { completeSimple: vi.fn(async () => ({ content: [{ type: "text", text: "Transcribed excerpt" }] })) };
+
+    const executors = createDefaultToolExecutors({
+      modelAdapter,
+      toolsConfig: { visitWebpage: { model: "anthropic:claude-haiku" } },
+    });
+    const result = await executors.visitWebpage("https://example.com/page");
     expect(result).toBe(
-      "## Content from https://example.com/page\n\n_Warning: Page may be incomplete_\n\n# Page Title\nSome content",
+      "_Warning: Page may be incomplete_\n\n_Content was read from https://other.example.org/landing_\n\n" +
+      "## Content from https://example.com/page\n\nTranscribed excerpt",
     );
+    expect((modelAdapter.completeSimple.mock.calls[0] as any[])[1].messages[0].content).toBe("Excerpt only");
+    expect(await isUrlTrustedInArc(TEST_ARC, "https://other.example.org/landing")).toBe(false);
+  });
+
+  it("visit_webpage refuses URLs with embedded credentials", async () => {
+    await trustUrl("https://user:pw@example.com/page");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "HEAD") {
+        return new Response("", { status: 200, headers: { "content-type": "text/html" } });
+      }
+      throw new Error("Radius must not be called");
+    });
+
+    const executors = createDefaultToolExecutors({});
+    await expect(executors.visitWebpage("https://user:pw@example.com/page")).rejects.toThrow("embedded credentials");
   });
 
   it("visit_webpage reports pages Radius could not read", async () => {
@@ -972,7 +1012,7 @@ describe("core tool executors visit_webpage support", () => {
       if (init?.method === "HEAD") {
         return new Response("", { status: 200, headers: { "content-type": "text/html" } });
       }
-      return radiusFetchResponse("");
+      return Response.json({ results: [{ url: "https://example.com/", text: "", fullContent: "" }], errors: [] });
     });
 
     const executors = createDefaultToolExecutors({});

@@ -151,6 +151,11 @@ export function resetWebRateLimiters(): void {
 
 const MAX_VISIT_REDIRECTS = 10;
 
+function isHttpUrl(value: string): boolean {
+  const parsed = URL.parse(value);
+  return parsed?.protocol === "http:" || parsed?.protocol === "https:";
+}
+
 function hasNonUserAgentHeaders(headers: Record<string, string>): boolean {
   return Object.entries(headers).some(
     ([key, value]) => key.toLowerCase() !== "user-agent" && String(value).trim().length > 0,
@@ -242,15 +247,17 @@ export function createDefaultWebSearchExecutor(
       return "No search results found. Try a different query.";
     }
 
-    await networkBoundary.recordSearchResultUrls(
-      { arc: options.arc },
-      response.results.map((result) => result.url).filter((url) => URL.canParse(url)),
-    );
-
+    // Format first: a malformed response throws here, before it can seed trust.
     const formatted = response.results.map((result) => {
       const published = result.publishDate ? `\nPublished: ${result.publishDate}` : "";
       return `### ${result.title}\nURL: ${result.url}${published}\n${result.text.trim()}`;
     });
+
+    await networkBoundary.recordSearchResultUrls(
+      { arc: options.arc },
+      response.results.map((result) => result.url).filter(isHttpUrl),
+    );
+
     return `## Search Results\n\n${formatted.join("\n\n")}`;
   };
 }
@@ -369,13 +376,15 @@ export function createDefaultVisitWebpageExecutor(
       return transcribeWebContent(body, url, query, options, maxWebContentLength);
     }
 
-    const body = await fetchViaRadius(options, url, query);
+    // Provenance notes stay outside the LLM transcription so it cannot drop them.
+    const { body, notes } = await fetchViaRadius(options, url, query);
+    const prefix = notes.map((note) => `${note}\n\n`).join("");
 
     if (!body) {
-      return `## Content from ${url}\n\n(Empty response)`;
+      return `${prefix}## Content from ${url}\n\n(Empty response)`;
     }
 
-    return transcribeWebContent(body, url, query, options, maxWebContentLength);
+    return prefix + await transcribeWebContent(body, url, query, options, maxWebContentLength);
   };
 }
 
@@ -418,7 +427,7 @@ interface RadiusSearchResponse {
 }
 
 interface RadiusWebFetchResponse {
-  results: Array<{ url: string; text: string; fullContent?: string; warnings?: string[] }>;
+  results: Array<{ url: string; finalUrl?: string; text: string; fullContent?: string; warnings?: string[] }>;
   errors: Array<{ url: string; status?: number; message: string }>;
 }
 
@@ -426,9 +435,20 @@ interface RadiusWebFetchResponse {
  * Fetch one public page as markdown through Radius web_fetch (Parallel extract).
  * A query becomes the extraction objective, focusing the excerpts.
  */
-async function fetchViaRadius(options: ToolContext, url: string, query: string | undefined): Promise<string> {
+async function fetchViaRadius(
+  options: ToolContext,
+  url: string,
+  query: string | undefined,
+): Promise<{ body: string; notes: string[] }> {
+  // Radius accepts only public URLs without credentials; fragments never reach the site anyway.
+  const publicUrl = new URL(url);
+  if (publicUrl.username || publicUrl.password) {
+    throw new Error("visit_webpage failed: URLs with embedded credentials are not supported.");
+  }
+  publicUrl.hash = "";
+
   const response = await radiusPost<RadiusWebFetchResponse>(options, "visit_webpage", "/web_fetch", {
-    urls: [url],
+    urls: [publicUrl.toString()],
     output: "full",
     ...(query ? { objective: query } : {}),
   });
@@ -440,9 +460,11 @@ async function fetchViaRadius(options: ToolContext, url: string, query: string |
     throw new Error(`visit_webpage failed: could not read ${url}: ${status}${error?.message ?? "no content returned"}`);
   }
 
-  const body = (result.fullContent ?? result.text).trim();
-  const warnings = (result.warnings ?? []).map((warning) => `_Warning: ${warning}_`);
-  return [...warnings, body].filter(Boolean).join("\n\n");
+  const notes = (result.warnings ?? []).map((warning) => `_Warning: ${warning}_`);
+  if (result.finalUrl && result.finalUrl !== result.url) {
+    notes.push(`_Content was read from ${result.finalUrl}_`);
+  }
+  return { body: result.fullContent?.trim() || result.text.trim(), notes };
 }
 
 /**
@@ -480,7 +502,11 @@ async function radiusPost<T>(
 
     const retryable = response.status === 429 || response.status === 502 || response.status === 503;
     if (retryable && attempt < delaysMs.length - 1) {
-      await response.body?.cancel();
+      try {
+        await response.body?.cancel();
+      } catch {
+        // ignore cancellation failures before a retry
+      }
       continue;
     }
 
@@ -488,7 +514,11 @@ async function radiusPost<T>(
     if (!response.ok) {
       throw new Error(`${toolName} failed: Radius HTTP ${response.status}: ${text.trim()}`);
     }
-    return JSON.parse(text) as T;
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      throw new Error(`${toolName} failed: Radius returned invalid JSON: ${text.slice(0, 200)}`);
+    }
   }
 }
 
