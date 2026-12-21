@@ -692,6 +692,21 @@ describe("core tool executors web_search support", () => {
     await expect(executors.webSearch("test")).rejects.toThrow('web_search failed: Radius HTTP 402: {"error":"insufficient credit"}');
   });
 
+  it("web_search does not seed trust from a malformed response", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({ results: [{ url: "https://example.com/docs", title: "No text" }] }),
+    );
+    const executors = createDefaultToolExecutors({});
+    await expect(executors.webSearch("test")).rejects.toThrow();
+    expect(await isUrlTrustedInArc(TEST_ARC, "https://example.com/docs")).toBe(false);
+  });
+
+  it("web_search reports invalid JSON from Radius", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("<html>oops", { status: 200 }));
+    const executors = createDefaultToolExecutors({});
+    await expect(executors.webSearch("test")).rejects.toThrow("web_search failed: Radius returned invalid JSON: <html>oops");
+  });
+
   it("web_search validates non-empty query", async () => {
     const executors = createDefaultToolExecutors({});
     await expect(executors.webSearch("   ")).rejects.toThrow("web_search.query must be non-empty");
@@ -829,17 +844,27 @@ describe("core tool executors visit_webpage support", () => {
     expect(await isUrlTrustedInArc(TEST_ARC, "https://other.example.org/landing")).toBe(false);
   });
 
-  it("visit_webpage refuses URLs with embedded credentials", async () => {
-    await trustUrl("https://user:pw@example.com/page");
+  it("visit_webpage does not report an equivalent final URL as a redirect", async () => {
+    await trustUrl("https://example.com/");
     vi.spyOn(globalThis, "fetch").mockImplementation(async (_input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === "HEAD") {
         return new Response("", { status: 200, headers: { "content-type": "text/html" } });
       }
-      throw new Error("Radius must not be called");
+      return Response.json({
+        results: [{ url: "https://example.com", finalUrl: "https://EXAMPLE.com:443/", text: "Body" }],
+        errors: [],
+      });
     });
+    const executors = createDefaultToolExecutors({});
+    expect(await executors.visitWebpage("https://example.com")).toBe("## Content from https://example.com\n\nBody");
+  });
 
+  it("visit_webpage refuses URLs with embedded credentials", async () => {
+    // Not trusted either: the refusal must come before the trust ledger sees the URL.
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
     const executors = createDefaultToolExecutors({});
     await expect(executors.visitWebpage("https://user:pw@example.com/page")).rejects.toThrow("embedded credentials");
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it("visit_webpage reports pages Radius could not read", async () => {
@@ -1050,7 +1075,8 @@ describe("core tool executors visit_webpage Radius retry support", () => {
       if (url === RADIUS_FETCH_URL) {
         attempt++;
         if (attempt === 1) {
-          return new Response("Too many requests", { status: 429 });
+          const body = new ReadableStream({ cancel: () => { throw new Error("cancel failed"); } });
+          return new Response(body, { status: 429 });
         }
         return radiusFetchResponse("# Retry success");
       }
@@ -1310,6 +1336,23 @@ describe("core tool executors visit_webpage exact http_headers support", () => {
 
     const result = await executors.visitWebpage(targetUrl);
     expect(result).toContain("secret data");
+  });
+
+  it("visit_webpage matches exact http_headers regardless of URL fragment", async () => {
+    const targetUrl = "https://secret.example.com/api/data";
+    await trustUrl(targetUrl);
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).startsWith("https://radius.pi.dev/")) {
+        throw new Error("private URL must not be sent to Radius");
+      }
+      expect((init?.headers as Record<string, string>)["X-Secret-Key"]).toBe("exact-match-key");
+      return new Response("secret data", { status: 200, headers: { "content-type": "text/plain" } });
+    });
+
+    const executors = createDefaultToolExecutors({
+      secrets: { http_headers: { [targetUrl]: { "X-Secret-Key": "exact-match-key" } } },
+    });
+    expect(await executors.visitWebpage(`${targetUrl}#section`)).toContain("secret data");
   });
 
   it("visit_webpage uses direct fetch when a redirect target matches exact http_headers", async () => {

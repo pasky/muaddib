@@ -156,9 +156,8 @@ export function resetWebRateLimiters(): void {
 
 const MAX_VISIT_REDIRECTS = 10;
 
-function isHttpUrl(value: string): boolean {
-  const parsed = URL.parse(value);
-  return parsed?.protocol === "http:" || parsed?.protocol === "https:";
+function isHttpUrl(url: URL | null): url is URL {
+  return url?.protocol === "http:" || url?.protocol === "https:";
 }
 
 function hasNonUserAgentHeaders(headers: Record<string, string>): boolean {
@@ -262,7 +261,7 @@ export function createDefaultWebSearchExecutor(
 
     await networkBoundary.recordSearchResultUrls(
       { arc: options.arc },
-      response.results.map((result) => result.url).filter(isHttpUrl),
+      response.results.map((result) => URL.parse(result.url)).filter(isHttpUrl).map((url) => url.href),
     );
 
     return `## Search Results\n\n${formatted.join("\n\n")}`;
@@ -278,8 +277,12 @@ export function createDefaultVisitWebpageExecutor(
 
   return async (url: string, query?: string): Promise<VisitWebpageResult> => {
     const parsedUrl = new URL(url);
-    if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+    if (!isHttpUrl(parsedUrl)) {
       throw new Error("Invalid URL. Must start with http:// or https://");
+    }
+    // Refuse before the URL reaches the trust ledger, logs or any request.
+    if (parsedUrl.username || parsedUrl.password) {
+      throw new Error("visit_webpage failed: URLs with embedded credentials are not supported.");
     }
 
     // Check if this is a local artifact we can read directly from disk.
@@ -447,15 +450,12 @@ async function fetchViaRadius(
   url: string,
   query: string | undefined,
 ): Promise<{ body: string; notes: string[] }> {
-  // Radius accepts only public URLs without credentials; fragments never reach the site anyway.
+  // Fragments never reach the site itself and may carry tokens, so keep them from Radius too.
   const publicUrl = new URL(url);
-  if (publicUrl.username || publicUrl.password) {
-    throw new Error("visit_webpage failed: URLs with embedded credentials are not supported.");
-  }
   publicUrl.hash = "";
 
   const response = await radiusPost<RadiusWebFetchResponse>(options, "visit_webpage", "/web_fetch", {
-    urls: [publicUrl.toString()],
+    urls: [publicUrl.href],
     output: "full",
     ...(query ? { objective: query } : {}),
   });
@@ -468,7 +468,7 @@ async function fetchViaRadius(
   }
 
   const notes = (result.warnings ?? []).map((warning) => `_Warning: ${warning}_`);
-  if (result.finalUrl && result.finalUrl !== result.url) {
+  if (result.finalUrl && URL.parse(result.finalUrl)?.href !== publicUrl.href) {
     notes.push(`_Content was read from ${result.finalUrl}_`);
   }
   return { body: result.fullContent?.trim() || result.text.trim(), notes };
@@ -649,8 +649,8 @@ function buildVisitHeaders(
     ...extras,
   };
 
-  // Exact URL match from secrets.http_headers.
-  const exactHeaders = resolveHttpHeadersExact(options.secrets, url);
+  // Exact URL match from secrets.http_headers. The fragment is not part of the request.
+  const exactHeaders = resolveHttpHeadersExact(options.secrets, url.replace(/#.*$/su, ""));
   if (exactHeaders) {
     Object.assign(headers, exactHeaders);
     return headers;
