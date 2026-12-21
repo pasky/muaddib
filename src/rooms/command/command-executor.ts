@@ -38,7 +38,7 @@ import {
   resolveCostPolicyConfig,
   shouldEmitQuotaWarning,
 } from "../../cost/cost-policy.js";
-import { remapRadiusToOpenRouter, remapToOpenRouter } from "../../cost/model-remap.js";
+import { remapToOpenRouter } from "../../cost/model-remap.js";
 import { buildUserArc, UserKeyStore } from "../../cost/user-key-store.js";
 import { UserPolicyStore } from "../../cost/user-policy-store.js";
 import { UserCostLedger } from "../../cost/user-cost-ledger.js";
@@ -166,18 +166,6 @@ export interface CommandExecutorOverrides {
 }
 
 // ── Executor ──
-
-/** BYOK users pay through their OpenRouter key, so tool models must not use the operator's Radius key. */
-function remapToolModelsForByok(toolsConfig: ToolsConfig): ToolsConfig {
-  const remapped = { ...toolsConfig };
-  for (const tool of ["oracle", "deepResearch", "imageGen"] as const) {
-    const model = remapped[tool]?.model;
-    if (model) {
-      remapped[tool] = { ...remapped[tool], model: remapRadiusToOpenRouter(model) };
-    }
-  }
-  return remapped;
-}
 
 export class CommandExecutor {
   readonly resolver: CommandResolver;
@@ -697,7 +685,6 @@ export class CommandExecutor {
       resolved.noContext,
       effectiveAuthStorage,
       networkAccessApprover,
-      budgetStatus.state === "byok",
     );
 
     const progressConfig = this.agentConfig.progress;
@@ -742,8 +729,7 @@ export class CommandExecutor {
           runner, message, queryLine, runnerContext, toolSet.tools, {
             reasoningEffort: resolvedRuntime.reasoningEffort,
             visionModel: resolvedRuntime.visionModel ?? undefined,
-            refusalFallbackModels: this.refusalFallbackChain(effectiveModelSpec, resolvedRuntime.refusalFallbackModels)
-              .map((spec) => budgetStatus.state === "byok" ? remapRadiusToOpenRouter(spec) : spec),
+            refusalFallbackModels: this.refusalFallbackChain(effectiveModelSpec, resolvedRuntime.refusalFallbackModels),
             overloadFallbackModels: this.overloadFallbackChain(remappedModelSpec, trigger)
               .map((spec) => budgetStatus.state === "byok" ? remapToOpenRouter(spec) : spec),
             // @model override means unknown model quality — skip automatic
@@ -1359,16 +1345,14 @@ export class CommandExecutor {
     skipMemory?: boolean,
     authStorage?: AuthStore,
     networkAccessApprover?: NetworkAccessApprover,
-    byok = false,
   ): ToolSet {
     const baseOptions = this.buildToolOptions(authStorage, networkAccessApprover);
-    const mergedToolsConfig = toolsOverrides
+    const toolsConfig = toolsOverrides
       ? deepMerge(
           (baseOptions.toolsConfig ?? {}) as Record<string, unknown>,
           toolsOverrides,
         ) as ToolsConfig
       : baseOptions.toolsConfig;
-    const toolsConfig = byok && mergedToolsConfig ? remapToolModelsForByok(mergedToolsConfig) : mergedToolsConfig;
     const invocationToolOptions: BaselineToolOptions = {
       ...baseOptions,
       toolsConfig,

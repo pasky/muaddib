@@ -378,6 +378,8 @@ export class AuthStore {
   private constructor(
     readonly credentials: CredentialStore,
     readonly subscriptions: SubscriptionAuth,
+    /** True for a BYOK view, whose `openrouter` key is the user's own. */
+    readonly openRouterOverridden = false,
   ) {}
 
   static create(authPath: string, subscriptions: SubscriptionAuth): AuthStore {
@@ -412,6 +414,7 @@ export class AuthStore {
     return new AuthStore(
       new OverrideCredentialStore(this.credentials, "openrouter", { type: "api_key", key }),
       this.subscriptions,
+      true,
     );
   }
 }

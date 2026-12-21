@@ -160,6 +160,28 @@ describe("SessionRunner", () => {
     mockCreateAgentSessionForInvocation = vi.fn();
   });
 
+  it("runs BYOK sessions on OpenRouter equivalents of Radius models, without retrying the primary", async () => {
+    makeMockSession({ promptImpl: async (c) => emitAssistantResponse(c, "I'm sorry, but I can't help with that.") });
+    const resolved: string[] = [];
+    const runner = new SessionRunner({
+      model: "radius:kimi-k3",
+      systemPrompt: "system",
+      authStorage: AuthStore.inMemory().withOpenRouterOverride("sk-user"),
+      modelAdapter: { resolve: (spec: string) => { resolved.push(spec); return defaultModelAdapter.resolve(spec); } } as any,
+    });
+    await runner.prompt("hello", {
+      visionFallbackModel: "radius:gemini-4-neon",
+      refusalFallbackModels: ["openrouter:moonshotai/kimi-k3", "radius:kimi-k3"],
+      overloadFallbackModels: ["radius:gemini-4-neon", "openrouter:google/gemini-4-neon"],
+    });
+    expect(mockCreateAgentSessionForInvocation).toHaveBeenCalledWith(expect.objectContaining({
+      model: "openrouter:moonshotai/kimi-k3",
+      visionFallbackModel: "openrouter:google/gemini-4-neon",
+      overloadFallbackModels: ["openrouter:google/gemini-4-neon"],
+    }));
+    expect(new Set(resolved)).toEqual(new Set(["openrouter:moonshotai/kimi-k3"]));
+  });
+
   it("retries empty completions and aggregates usage/tool+turn counters", async () => {
     vi.useFakeTimers();
     try {

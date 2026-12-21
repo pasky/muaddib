@@ -1757,6 +1757,31 @@ process.stdout.write("JPEG-WATERMARKED");
     });
   });
 
+  it("generate_image runs on the BYOK user's OpenRouter key instead of Radius", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe("https://openrouter.ai/api/v1/images");
+      expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer sk-user");
+      expect(JSON.parse(String(init?.body)).model).toBe("google/gemini-nano-banana-3");
+      return Response.json({ data: [] });
+    });
+    const executors = createDefaultToolExecutors({
+      authStorage: AuthStore.inMemory({ radius: { type: "api_key", key: "operator" } }).withOpenRouterOverride("sk-user"),
+      toolsConfig: { imageGen: { model: "radius:gemini-nano-banana-3" } },
+    });
+    await expect(executors.generateImage({ prompt: "x" })).rejects.toThrow("No images generated");
+  });
+
+  it("generate_image prices Radius usage from the catalog when no cost is reported", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({
+      output: [], usage: { input: 0, output: 1_000_000, cacheRead: 0, cacheWrite: 0, totalTokens: 1_000_000 },
+    }));
+    const executors = createDefaultToolExecutors({ toolsConfig: { imageGen: { model: "radius:gemini-nano-banana-3" } } });
+    await withCostSpan("execute", { arc: TEST_ARC }, async (span) => {
+      await expect(executors.generateImage({ prompt: "x" })).rejects.toThrow("No images generated");
+      expect(span.allEntries()[0].usage.cost.total).toBeGreaterThan(0);
+    });
+  });
+
   it("generate_image reports Radius errors", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       Response.json({ error: { message: "blocked by safety filter", code: "refused" } }, { status: 400 }));

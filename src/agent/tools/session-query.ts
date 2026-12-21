@@ -23,6 +23,7 @@ import { getMuaddibHome } from "../../config/paths.js";
 import { getArcSessionRecordsDir } from "../gondolin/fs.js";
 import { withCostSpan } from "../../cost/cost-span.js";
 import { LLM_CALL_TYPE } from "../../cost/llm-call-type.js";
+import { payableModelSpec } from "../../cost/model-remap.js";
 import { responseText } from "../message.js";
 import {
   MUADDIB_SYSTEM_PROMPT_CUSTOM_TYPE,
@@ -252,8 +253,8 @@ export function createSessionQueryTool(options: ToolContext): MuaddibTool<typeof
         };
       }
 
-      const modelSpec = findSessionModelSpec(branch);
-      if (!modelSpec) {
+      const recordedModel = findSessionModelSpec(branch);
+      if (!recordedModel) {
         return {
           content: [
             {
@@ -266,6 +267,7 @@ export function createSessionQueryTool(options: ToolContext): MuaddibTool<typeof
       }
 
       try {
+        const modelSpec = payableModelSpec(recordedModel, options.authStorage);
         const result = await withCostSpan(LLM_CALL_TYPE.SESSION_QUERY, { arc: options.arc }, async () => {
           const resumedSystemPrompt = findSessionSystemPrompt(branch) ?? { mode: FALLBACK_QUERY_SYSTEM_PROMPT };
           const replayedTools = findSessionToolSchemas(branch).map(replayStoredTool);

@@ -9,6 +9,7 @@ import { REFUSAL_ERROR_PREFIX, detectRefusalErrorSignal, detectRefusalSignal } f
 import { stringifyError } from "../utils/index.js";
 import { PiAiModelAdapter, type ResolvedPiAiModel } from "../models/pi-ai-model-adapter.js";
 import { parseModelSpec } from "../models/model-spec.js";
+import { payableModelSpec } from "../cost/model-remap.js";
 import {
   createAgentSessionForInvocation,
   type RunnerLogger,
@@ -141,7 +142,7 @@ export class SessionRunner {
 
   constructor(options: SessionRunnerOptions) {
     this.options = options;
-    this.model = options.model;
+    this.model = payableModelSpec(options.model, options.authStorage);
     this.tools = options.toolSet?.tools ?? [];
     this.modelAdapter = options.modelAdapter;
     this.logger = options.logger ?? console;
@@ -151,7 +152,17 @@ export class SessionRunner {
     this.llmDebugMaxChars = Math.max(500, Math.floor(options.llmDebugMaxChars ?? 120_000));
   }
 
-  async prompt(prompt: string, options: PromptOptions = {}): Promise<PromptResult> {
+  async prompt(prompt: string, promptOptions: PromptOptions = {}): Promise<PromptResult> {
+    const payable = (spec: string) => payableModelSpec(spec, this.options.authStorage);
+    // Two configured specs can become the same payable one; never retry a model that just refused.
+    const payableChain = (specs: string[] | undefined) =>
+      specs && [...new Set(specs.map(payable))].filter((spec) => spec !== this.model);
+    const options: PromptOptions = {
+      ...promptOptions,
+      visionFallbackModel: promptOptions.visionFallbackModel && payable(promptOptions.visionFallbackModel),
+      refusalFallbackModels: payableChain(promptOptions.refusalFallbackModels),
+      overloadFallbackModels: payableChain(promptOptions.overloadFallbackModels),
+    };
     const toolSet = this.options.toolSet;
     const run = [toolSet?.systemPromptRunContext, this.options.systemPromptRunContext]
       .filter(Boolean)

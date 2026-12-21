@@ -12,7 +12,7 @@ import {
   readQuotaWarningTs,
   applyUserPolicyOverride,
 } from "../src/cost/cost-policy.js";
-import { remapToOpenRouter } from "../src/cost/model-remap.js";
+import { payableModelSpec, remapToOpenRouter } from "../src/cost/model-remap.js";
 import { fetchOpenRouterEndpoints, resolveProviderOverrideModel } from "../src/models/provider-overrides.js";
 import { REMOTE_CATALOG_REFRESH_INTERVAL_MS } from "../src/models/remote-catalog.js";
 import { LLM_CALL_TYPE, isLlmCallType } from "../src/cost/llm-call-type.js";
@@ -40,7 +40,17 @@ describe("remapToOpenRouter", () => {
   it("maps Radius models, whose ids carry no lab, to the OpenRouter id", () => {
     expect(remapToOpenRouter("radius:gemini-4-neon")).toBe("openrouter:google/gemini-4-neon");
     expect(remapToOpenRouter("radius:claude-opus-4-8")).toBe("openrouter:anthropic/claude-opus-4.8");
+    expect(remapToOpenRouter("radius:gpt-image-2.6-sunburst")).toBe("openrouter:openai/gpt-image-2.6-sunburst");
+    expect(remapToOpenRouter("radius:grok-4.7#xai/zdr")).toBe("openrouter:x-ai/grok-4.7#xai/zdr");
     expect(() => remapToOpenRouter("radius:no-such-model")).toThrow("No OpenRouter equivalent for 'radius:no-such-model'");
+  });
+
+  it("payableModelSpec moves only Radius models, and only for BYOK stores", () => {
+    const operator = AuthStore.inMemory();
+    const byok = operator.withOpenRouterOverride("sk-or-v1-user");
+    expect(payableModelSpec("radius:gemini-4-neon", operator)).toBe("radius:gemini-4-neon");
+    expect(payableModelSpec("radius:gemini-4-neon", byok)).toBe("openrouter:google/gemini-4-neon");
+    expect(payableModelSpec("anthropic:claude-opus-5-6", byok)).toBe("anthropic:claude-opus-5-6");
   });
 
   it("leaves OpenRouter specs unchanged", () => {
