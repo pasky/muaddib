@@ -701,6 +701,30 @@ describe("core tool executors web_search support", () => {
     expect(await isUrlTrustedInArc(TEST_ARC, "https://example.com/docs")).toBe(false);
   });
 
+  it("web_search and visit_webpage bound everything Radius returns", async () => {
+    await trustUrl("https://example.com/page");
+    const huge = "x".repeat(100_000);
+    const executors = createDefaultToolExecutors({ toolsConfig: { web: { maxWebContentLength: 1000 } } });
+    const respond = (payload: unknown) => vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) =>
+      init?.method === "HEAD"
+        ? new Response("", { headers: { "content-type": "text/html" } })
+        : Response.json(payload));
+
+    respond({ results: [{ url: "https://example.com/", title: "T", text: huge }] });
+    const search = await executors.webSearch("test");
+    expect(search).toContain("..._Content truncated_...");
+    expect(search.length).toBeLessThan(1200);
+
+    respond({ results: [{ url: "https://example.com/page", text: "Body", warnings: [huge], finalUrl: `https://example.org/${huge}` }], errors: [] });
+    const page = await executors.visitWebpage("https://example.com/page") as string;
+    expect(page).toContain("Body");
+    expect(page.length).toBeLessThan(6000);
+
+    respond({ results: [], errors: [{ url: "https://example.com/page", message: huge }] });
+    const error = await executors.visitWebpage("https://example.com/page").then(() => undefined, (e: Error) => e);
+    expect(error!.message.length).toBeLessThan(3000);
+  });
+
   it("web_search reports invalid JSON from Radius", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("<html>oops", { status: 200 }));
     const executors = createDefaultToolExecutors({});

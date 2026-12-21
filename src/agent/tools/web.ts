@@ -24,7 +24,7 @@ export type VisitWebpageExecutor = (url: string, query?: string) => Promise<Visi
 
 const DEFAULT_WEB_CONTENT_LIMIT = 40_000;
 const DEFAULT_IMAGE_LIMIT = 3_500_000;
-/** Error bodies can be whole HTML pages; only the start is useful to the model. */
+/** For error bodies (can be whole HTML pages) and Radius notes; only the start is useful to the model. */
 const ERROR_BODY_LIMIT = 2_000;
 
 const RADIUS_API_BASE = "https://radius.pi.dev/v1";
@@ -158,6 +158,10 @@ export function resetWebRateLimiters(): void {
 
 const MAX_VISIT_REDIRECTS = 10;
 
+function truncateContent(text: string, maxLength: number): string {
+  return text.length > maxLength ? `${text.slice(0, maxLength)}\n\n..._Content truncated_...` : text;
+}
+
 function isHttpUrl(url: URL | null): url is URL {
   return url?.protocol === "http:" || url?.protocol === "https:";
 }
@@ -238,6 +242,8 @@ async function fetchVisitResponseWithRedirects(
 export function createDefaultWebSearchExecutor(
   options: ToolContext,
 ): WebSearchExecutor {
+  const maxWebContentLength = options.toolsConfig?.web?.maxWebContentLength ?? DEFAULT_WEB_CONTENT_LIMIT;
+
   return async (query: string, objective?: string): Promise<string> => {
     const trimmedQuery = query.trim();
     const trimmedObjective = objective?.trim();
@@ -266,7 +272,7 @@ export function createDefaultWebSearchExecutor(
       response.results.map((result) => URL.parse(result.url)).filter(isHttpUrl).map((url) => url.href),
     );
 
-    return `## Search Results\n\n${formatted.join("\n\n")}`;
+    return `## Search Results\n\n${truncateContent(formatted.join("\n\n"), maxWebContentLength)}`;
   };
 }
 
@@ -390,7 +396,7 @@ export function createDefaultVisitWebpageExecutor(
 
     // Provenance notes stay outside the LLM transcription so it cannot drop them.
     const { body, notes } = await fetchViaRadius(options, url, query);
-    const prefix = notes.map((note) => `${note}\n\n`).join("");
+    const prefix = notes.map((note) => `${truncateContent(note, ERROR_BODY_LIMIT)}\n\n`).join("");
 
     if (!body) {
       return `${prefix}## Content from ${url}\n\n(Empty response)`;
@@ -428,10 +434,7 @@ async function tryReadLocalArtifact(
 
   // Text file.
   const data = await readFile(filePath, "utf-8");
-  if (data.length > maxContentLength) {
-    return data.slice(0, maxContentLength) + "\n\n..._Content truncated_...";
-  }
-  return data;
+  return truncateContent(data, maxContentLength);
 }
 
 interface RadiusSearchResponse {
@@ -466,7 +469,7 @@ async function fetchViaRadius(
   if (!result) {
     const error = response.errors[0];
     const status = error?.status ? `HTTP ${error.status}: ` : "";
-    throw new Error(`visit_webpage failed: could not read ${url}: ${status}${error?.message ?? "no content returned"}`);
+    throw new Error(`visit_webpage failed: could not read ${url}: ${status}${(error?.message ?? "no content returned").slice(0, ERROR_BODY_LIMIT)}`);
   }
 
   const notes = (result.warnings ?? []).map((warning) => `_Warning: ${warning}_`);
@@ -564,10 +567,7 @@ async function transcribeWebContent(
   }
 
   // Pre-clean and truncate before sending to LLM.
-  let cleaned = body.replace(/\n{3,}/g, "\n\n");
-  if (cleaned.length > maxLength) {
-    cleaned = cleaned.slice(0, maxLength) + "\n\n..._Content truncated_...";
-  }
+  const cleaned = truncateContent(body.replace(/\n{3,}/g, "\n\n"), maxLength);
 
   const systemPrompt = query
     ? `${WEB_TRANSCRIPT_SYSTEM_PROMPT}\n\nFocus especially on information relevant to: ${query}`
@@ -612,11 +612,7 @@ async function transcribeWebContent(
  */
 function formatTextContent(url: string, body: string, maxLength: number): string {
   // Clean up multiple line breaks (3+ newlines → 2).
-  let cleaned = body.replace(/\n{3,}/g, "\n\n");
-
-  if (cleaned.length > maxLength) {
-    cleaned = cleaned.slice(0, maxLength) + "\n\n..._Content truncated_...";
-  }
+  const cleaned = truncateContent(body.replace(/\n{3,}/g, "\n\n"), maxLength);
 
   return `## Content from ${url}\n\n${cleaned}`;
 }
