@@ -658,7 +658,7 @@ describe("core tool executors web_search support", () => {
       expect(String(input)).toBe(RADIUS_SEARCH_URL);
       expect(init?.method).toBe("POST");
       expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer radius-key-123");
-      expect(JSON.parse(String(init?.body))).toEqual({ query: "cats" });
+      expect(JSON.parse(String(init?.body))).toEqual({ query: "cats", objective: "Learn what cats are." });
       return Response.json({
         results: [
           { url: "https://example.com/docs?topic=felines", title: "Cats", text: "All about cats", publishDate: "2026-12-01" },
@@ -668,7 +668,7 @@ describe("core tool executors web_search support", () => {
     });
 
     const executors = createDefaultToolExecutors({});
-    const result = await executors.webSearch("cats");
+    const result = await executors.webSearch("cats", " Learn what cats are. ");
     expect(result).toBe(
       "## Search Results\n\n### Cats\nURL: https://example.com/docs?topic=felines\nPublished: 2026-12-01\nAll about cats" +
       "\n\n### FTP\nURL: ftp://example.org/file\nignored for trust",

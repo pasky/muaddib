@@ -40,7 +40,7 @@
           "maxContextLength": 200000,
           "maxCostUsd": 1.0
         },
-        "model": "openrouter:google/gemini-3.6-flash"
+        "model": "openrouter:google/gemini-3.8-flash"
       },
       "visitWebpage": {
         "model": "openai:gpt-6-luna"

@@ -19,7 +19,7 @@ export interface VisitWebpageImageResult {
 
 export type VisitWebpageResult = string | VisitWebpageImageResult;
 
-export type WebSearchExecutor = (query: string) => Promise<string>;
+export type WebSearchExecutor = (query: string, objective?: string) => Promise<string>;
 export type VisitWebpageExecutor = (url: string, query?: string) => Promise<VisitWebpageResult>;
 
 const DEFAULT_WEB_CONTENT_LIMIT = 40_000;
@@ -62,8 +62,12 @@ const IMAGE_EXTENSIONS: Record<string, string> = {
 
 const WEB_SEARCH_PARAMETERS = Type.Object({
   query: Type.String({
-    description: "The search query to perform.",
+    description: "Short, focused keyword query.",
   }),
+  objective: Type.Optional(Type.String({
+    description: "Recommended: one sentence on what information you need and any context (timeframe, preferred sources). " +
+      "Complements the keywords, do not just repeat them.",
+  })),
 });
 
 const VISIT_WEBPAGE_PARAMETERS = Type.Object({
@@ -85,11 +89,12 @@ export function createWebSearchTool(executors: { webSearch: WebSearchExecutor })
     description: "Search the web and return top results with titles, URLs, and descriptions.",
     parameters: WEB_SEARCH_PARAMETERS,
     execute: async (_toolCallId, params) => {
-      const output = await executors.webSearch(params.query);
+      const output = await executors.webSearch(params.query, params.objective);
       return {
         content: [{ type: "text", text: output }],
         details: {
           query: params.query,
+          objective: params.objective,
         },
       };
     },
@@ -232,8 +237,9 @@ async function fetchVisitResponseWithRedirects(
 export function createDefaultWebSearchExecutor(
   options: ToolContext,
 ): WebSearchExecutor {
-  return async (query: string): Promise<string> => {
+  return async (query: string, objective?: string): Promise<string> => {
     const trimmedQuery = query.trim();
+    const trimmedObjective = objective?.trim();
     if (!trimmedQuery) {
       throw new Error("web_search.query must be non-empty.");
     }
@@ -242,6 +248,7 @@ export function createDefaultWebSearchExecutor(
 
     const response = await radiusPost<RadiusSearchResponse>(options, "web_search", "/search", {
       query: trimmedQuery,
+      ...(trimmedObjective ? { objective: trimmedObjective } : {}),
     });
     if (response.results.length === 0) {
       return "No search results found. Try a different query.";

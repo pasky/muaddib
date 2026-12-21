@@ -150,12 +150,12 @@ describe("baseline agent tools", () => {
   });
 
   it("web_search tool delegates to configured executor", async () => {
-    const webSearch = vi.fn(async (query: string) => `search:${query}`);
+    const webSearch = vi.fn(async (query: string, _objective?: string) => `search:${query}`);
     const tool = createWebSearchTool({ webSearch });
 
-    const result = await tool.execute("call-2", { query: "muaddib" }, undefined, undefined);
+    const result = await tool.execute("call-2", { query: "muaddib", objective: "Find the project homepage." }, undefined, undefined);
 
-    expect(webSearch).toHaveBeenCalledWith("muaddib");
+    expect(webSearch).toHaveBeenCalledWith("muaddib", "Find the project homepage.");
     expect(result.content[0]).toEqual({ type: "text", text: "search:muaddib" });
   });
 
