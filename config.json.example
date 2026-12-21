@@ -31,7 +31,7 @@
           "maxContextLength": 200000,
           "maxCostUsd": 1.0
         },
-        "model": "anthropic:claude-fable-5-2",
+        "model": "openai:gpt-6.3-astra",
         "prompt": "You are an oracle - a powerful reasoning entity consulted for complex analysis and creative work. Take your time to think deeply. Use available tools to gather additional inputs and validate your conclusions, however your purpose is not to be a versatile agent but a sage advisor. Leave any complex tool use to the agent that called you as a tool just now, focus on formulating deep and correct advice rather than doing things yourself.",
         "thinkingLevel": "high"
       },
@@ -193,7 +193,7 @@
               "!a": {
                 "autoReduceContext": true,
                 "reasoningEffort": "high",
-                "model": "openai:gpt-6.3-astra",
+                "model": "anthropic:claude-opus-5-6",
                 "refusalFallbackModels": ["openrouter:google/gemini-4-neon", "anthropic:claude-opus-5", "openrouter:moonshotai/kimi-k3"]
               }
             }
@@ -231,7 +231,7 @@
         "_comment_refusalFallbackModels": "Optional refusal stage for interjection runs, replacing the classified mode's refusalFallbackModels (agent.refusalFallbackModels still follows). A fallback-made interjection is suffixed '[refusal fallback to <model>]'; NULL stays silent.",
         "refusalFallbackModels": ["anthropic:claude-opus-4-8"],
         "models": {
-          "serious": "anthropic:claude-opus-5-5",
+          "serious": "anthropic:claude-opus-5-6",
           "validation": [
             "openai:gpt-6-luna"
           ]
