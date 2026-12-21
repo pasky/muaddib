@@ -194,7 +194,7 @@
                 "autoReduceContext": true,
                 "reasoningEffort": "high",
                 "model": "anthropic:claude-opus-5-6",
-                "refusalFallbackModels": ["openrouter:google/gemini-4-neon", "anthropic:claude-opus-5", "openrouter:moonshotai/kimi-k3"]
+                "refusalFallbackModels": ["openai:gpt-6.3-astra", "openrouter:google/gemini-4-neon", "openrouter:moonshotai/kimi-k3"]
               }
             }
           },
