@@ -91,7 +91,7 @@ export function createDefaultGenerateImageExecutor(
 ): GenerateImageExecutor {
 
   const openRouterBaseUrl = DEFAULT_OPENROUTER_BASE_URL;
-  const maxImageBytes = options.toolsConfig?.jina?.maxImageBytes ?? DEFAULT_IMAGE_LIMIT;
+  const maxImageBytes = options.toolsConfig?.web?.maxImageBytes ?? DEFAULT_IMAGE_LIMIT;
   const timeoutMs = options.toolsConfig?.imageGen?.timeoutMs ?? DEFAULT_IMAGE_GEN_TIMEOUT_MS;
 
   return async (input: GenerateImageInput): Promise<GenerateImageResult> => {

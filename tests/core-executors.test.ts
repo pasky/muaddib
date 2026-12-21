@@ -16,9 +16,18 @@ import {
 import { currentCostSpan, recordUsage, withCostSpan } from "../src/cost/cost-span.js";
 import { LLM_CALL_TYPE } from "../src/cost/llm-call-type.js";
 import { PiAiModelAdapter } from "../src/models/pi-ai-model-adapter.js";
-import { resetWebRateLimiters, jinaRetryConfig } from "../src/agent/tools/web.js";
+import { resetWebRateLimiters, radiusRetryConfig } from "../src/agent/tools/web.js";
 const tempDirs: string[] = [];
-const originalJinaRetryDelays = [...jinaRetryConfig.delaysMs];
+const originalRadiusRetryDelays = [...radiusRetryConfig.delaysMs];
+const RADIUS_SEARCH_URL = "https://radius.pi.dev/v1/search";
+const RADIUS_FETCH_URL = "https://radius.pi.dev/v1/web_fetch";
+
+function radiusFetchResponse(fullContent: string, warnings?: string[]): Response {
+  return Response.json({
+    results: [{ url: "https://example.com/", text: "excerpt", fullContent, ...(warnings ? { warnings } : {}) }],
+    errors: [],
+  });
+}
 const originalMuaddibHome = process.env.MUADDIB_HOME;
 const TEST_ARC = "test-arc";
 
@@ -31,7 +40,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
-  jinaRetryConfig.delaysMs = [...originalJinaRetryDelays];
+  radiusRetryConfig.delaysMs = [...originalRadiusRetryDelays];
   process.env.MUADDIB_HOME = originalMuaddibHome;
   for (const dir of tempDirs.splice(0, tempDirs.length)) {
     await rm(dir, { recursive: true, force: true });
@@ -59,7 +68,7 @@ function extractFilenameFromViewerUrl(url: string): string {
 function createDefaultToolExecutors(options: Record<string, unknown> = {}) {
   return createDefaultToolExecutorsRaw({
     modelAdapter: new PiAiModelAdapter(),
-    authStorage: AuthStore.inMemory(),
+    authStorage: AuthStore.inMemory({ radius: { type: "api_key", key: "radius-key-123" } }),
     arc: TEST_ARC,
     ...(options as any),
   });
@@ -647,45 +656,43 @@ describe("deep research executor", () => {
 });
 
 describe("core tool executors web_search support", () => {
-  it("web_search returns formatted search results and seeds trust for result URLs", async () => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      expect(url).toContain("s.jina.ai");
-      expect(url).toContain("cats");
-      return new Response("Title: Cats\nURL: https://example.com/docs?topic=felines\nSnippet: All about cats", { status: 200 });
+  it("web_search queries Radius, formats results and seeds trust for result URLs", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe(RADIUS_SEARCH_URL);
+      expect(init?.method).toBe("POST");
+      expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer radius-key-123");
+      expect(JSON.parse(String(init?.body))).toEqual({ query: "cats" });
+      return Response.json({
+        results: [
+          { url: "https://example.com/docs?topic=felines", title: "Cats", text: "All about cats", publishDate: "2026-12-01" },
+          { url: "not a url", title: "Junk", text: "ignored for trust" },
+        ],
+      });
     });
 
     const executors = createDefaultToolExecutors({});
     const result = await executors.webSearch("cats");
-    expect(result).toContain("## Search Results");
-    expect(result).toContain("All about cats");
+    expect(result).toBe(
+      "## Search Results\n\n### Cats\nURL: https://example.com/docs?topic=felines\nPublished: 2026-12-01\nAll about cats" +
+      "\n\n### Junk\nURL: not a url\nignored for trust",
+    );
     expect(await isUrlTrustedInArc(TEST_ARC, "https://example.com/docs?another=1")).toBe(true);
   });
 
-  it("web_search returns friendly message for no results (422)", async () => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-      new Response("No search results available for query", { status: 422 }),
-    );
-
+  it("web_search returns friendly message for no results", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ results: [] }));
     const executors = createDefaultToolExecutors({});
     const result = await executors.webSearch("xyznonexistent");
     expect(result).toBe("No search results found. Try a different query.");
   });
 
-  it("web_search returns friendly message for empty body", async () => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("", { status: 200 }));
-    const executors = createDefaultToolExecutors({});
-    const result = await executors.webSearch("something");
-    expect(result).toBe("No search results found. Try a different query.");
-  });
-
-  it("web_search throws on non-422 error", async () => {
+  it("web_search throws on Radius errors (e.g. out of credit)", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-      new Response("Server error", { status: 500 }),
+      new Response('{"error":"insufficient credit"}', { status: 402 }),
     );
 
     const executors = createDefaultToolExecutors({});
-    await expect(executors.webSearch("test")).rejects.toThrow("Search failed: Jina HTTP 500");
+    await expect(executors.webSearch("test")).rejects.toThrow('web_search failed: Radius HTTP 402: {"error":"insufficient credit"}');
   });
 
   it("web_search validates non-empty query", async () => {
@@ -693,15 +700,11 @@ describe("core tool executors web_search support", () => {
     await expect(executors.webSearch("   ")).rejects.toThrow("web_search.query must be non-empty");
   });
 
-  it("web_search passes Jina API key as Bearer token when configured", async () => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input: RequestInfo | URL, init?: RequestInit) => {
-      const headers = (init?.headers ?? {}) as Record<string, string>;
-      expect(headers.Authorization).toBe("Bearer jina-key-123");
-      return new Response("results", { status: 200 });
-    });
-
-    const executors = createDefaultToolExecutors({ authStorage: AuthStore.inMemory({ jina: { type: "api_key", key: "jina-key-123" } }) });
-    await executors.webSearch("test");
+  it("web_search requires a Radius API key", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const executors = createDefaultToolExecutors({ authStorage: AuthStore.inMemory() });
+    await expect(executors.webSearch("test")).rejects.toThrow("web_search requires a Radius API key (auth.json key 'radius').");
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
 
@@ -773,23 +776,45 @@ describe("core tool executors visit_webpage support", () => {
     await expect(executors.visitWebpage("https://example.com/blocked")).rejects.toThrow(/Network access denied/);
   });
 
-  it("visit_webpage fetches page content via Jina reader", async () => {
+  it("visit_webpage fetches full page content via Radius web_fetch with the query as objective", async () => {
     await trustUrl("https://example.com/page");
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (init?.method === "HEAD") {
         return new Response("", { status: 200, headers: { "content-type": "text/html" } });
       }
-      if (url.startsWith("https://r.jina.ai/")) {
-        return new Response("# Page Title\nSome content", { status: 200 });
+      if (url === RADIUS_FETCH_URL) {
+        expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer radius-key-123");
+        expect(JSON.parse(String(init?.body))).toEqual({
+          urls: ["https://example.com/page"],
+          output: "full",
+          objective: "pricing",
+        });
+        return radiusFetchResponse("# Page Title\nSome content", ["Page may be incomplete"]);
       }
       throw new Error(`Unexpected URL: ${url}`);
     });
 
     const executors = createDefaultToolExecutors({});
-    const result = await executors.visitWebpage("https://example.com/page");
-    expect(result).toContain("## Content from https://example.com/page");
-    expect(result).toContain("Some content");
+    const result = await executors.visitWebpage("https://example.com/page", "pricing");
+    expect(result).toBe(
+      "## Content from https://example.com/page\n\n_Warning: Page may be incomplete_\n\n# Page Title\nSome content",
+    );
+  });
+
+  it("visit_webpage reports pages Radius could not read", async () => {
+    await trustUrl("https://example.com/page");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "HEAD") {
+        return new Response("", { status: 200, headers: { "content-type": "text/html" } });
+      }
+      return Response.json({ results: [], errors: [{ url: "https://example.com/page", status: 403, message: "Forbidden" }] });
+    });
+
+    const executors = createDefaultToolExecutors({});
+    await expect(executors.visitWebpage("https://example.com/page")).rejects.toThrow(
+      "visit_webpage failed: could not read https://example.com/page: HTTP 403: Forbidden",
+    );
   });
 
   it("visit_webpage auto-trusts redirect targets", async () => {
@@ -809,8 +834,8 @@ describe("core tool executors visit_webpage support", () => {
           headers: { "content-type": "text/html" },
         });
       }
-      if (url.startsWith("https://r.jina.ai/")) {
-        return new Response("redirected page", { status: 200 });
+      if (url === RADIUS_FETCH_URL) {
+        return radiusFetchResponse("redirected page");
       }
       throw new Error(`Unexpected URL: ${url}`);
     });
@@ -868,8 +893,8 @@ describe("core tool executors visit_webpage support", () => {
         return new Response("", { status: 200, headers: { "content-type": "image/svg+xml" } });
       }
       const url = String(input);
-      if (url.startsWith("https://r.jina.ai/")) {
-        return new Response(svgContent, { status: 200 });
+      if (url === RADIUS_FETCH_URL) {
+        return radiusFetchResponse(svgContent);
       }
       throw new Error(`Unexpected URL: ${url}`);
     });
@@ -889,10 +914,7 @@ describe("core tool executors visit_webpage support", () => {
         // HEAD may not reveal the true type (or may fail).
         return new Response("", { status: 200, headers: { "content-type": "text/html" } });
       }
-      return new Response(htmlContent, {
-        status: 200,
-        headers: { "content-type": "text/html; charset=utf-8" },
-      });
+      return radiusFetchResponse(htmlContent);
     });
 
     const executors = createDefaultToolExecutors({});
@@ -902,17 +924,17 @@ describe("core tool executors visit_webpage support", () => {
     expect(result as string).not.toContain("kind");
   });
 
-  it("visit_webpage uses Jina text path for image-like URL when HEAD fails", async () => {
+  it("visit_webpage uses Radius text path for image-like URL when HEAD fails", async () => {
     await trustUrl("https://example.com/photo.jpg");
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === "HEAD") {
         throw new Error("HEAD not allowed");
       }
       // With HEAD failing, contentType is empty so no image branch.
-      // The URL has no auth headers, so it falls through to Jina reader.
+      // The URL has no auth headers, so it falls through to Radius web_fetch.
       const url = typeof input === "string" ? input : input.toString();
-      if (url.startsWith("https://r.jina.ai/")) {
-        return new Response("Jina rendered text for photo page", { status: 200 });
+      if (url === RADIUS_FETCH_URL) {
+        return radiusFetchResponse("Rendered text for photo page");
       }
       return new Response("", { status: 404 });
     });
@@ -920,7 +942,7 @@ describe("core tool executors visit_webpage support", () => {
     const executors = createDefaultToolExecutors({});
     const result = await executors.visitWebpage("https://example.com/photo.jpg");
     expect(typeof result).toBe("string");
-    expect(result as string).toContain("Jina rendered text for photo page");
+    expect(result as string).toContain("Rendered text for photo page");
   });
 
   it("visit_webpage rejects non-http URLs", async () => {
@@ -935,10 +957,10 @@ describe("core tool executors visit_webpage support", () => {
       if (init?.method === "HEAD") {
         return new Response("", { status: 200, headers: { "content-type": "text/html" } });
       }
-      return new Response(longContent, { status: 200 });
+      return radiusFetchResponse(longContent);
     });
 
-    const executors = createDefaultToolExecutors({ toolsConfig: { jina: { maxWebContentLength: 1000 } } });
+    const executors = createDefaultToolExecutors({ toolsConfig: { web: { maxWebContentLength: 1000 } } });
     const result = await executors.visitWebpage("https://example.com");
     expect(result).toContain("..._Content truncated_...");
     expect((result as string).length).toBeLessThan(5000);
@@ -950,7 +972,7 @@ describe("core tool executors visit_webpage support", () => {
       if (init?.method === "HEAD") {
         return new Response("", { status: 200, headers: { "content-type": "text/html" } });
       }
-      return new Response("", { status: 200 });
+      return radiusFetchResponse("");
     });
 
     const executors = createDefaultToolExecutors({});
@@ -970,27 +992,27 @@ describe("core tool executors visit_webpage support", () => {
       });
     });
 
-    const executors = createDefaultToolExecutors({ toolsConfig: { jina: { maxImageBytes: 1000 } } });
+    const executors = createDefaultToolExecutors({ toolsConfig: { web: { maxImageBytes: 1000 } } });
     await expect(executors.visitWebpage("https://example.com/big.png")).rejects.toThrow("Image too large");
   });
 });
 
-describe("core tool executors visit_webpage Jina retry support", () => {
-  it("visit_webpage retries on Jina HTTP 451 and succeeds on second attempt", async () => {
+describe("core tool executors visit_webpage Radius retry support", () => {
+  it("visit_webpage retries on Radius HTTP 429 and succeeds on second attempt", async () => {
     await trustUrl("https://example.com/page");
-    jinaRetryConfig.delaysMs = [0, 0, 0];
+    radiusRetryConfig.delaysMs = [0, 0, 0];
     let attempt = 0;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (init?.method === "HEAD") {
         return new Response("", { status: 200, headers: { "content-type": "text/html" } });
       }
-      if (url.startsWith("https://r.jina.ai/")) {
+      if (url === RADIUS_FETCH_URL) {
         attempt++;
         if (attempt === 1) {
-          return new Response("Unavailable for legal reasons", { status: 451 });
+          return new Response("Too many requests", { status: 429 });
         }
-        return new Response("# Retry success", { status: 200 });
+        return radiusFetchResponse("# Retry success");
       }
       throw new Error(`Unexpected URL: ${url}`);
     });
@@ -1001,20 +1023,23 @@ describe("core tool executors visit_webpage Jina retry support", () => {
     expect(attempt).toBe(2);
   });
 
-  it("visit_webpage retries on Jina HTTP 500 and throws after exhausting retries", async () => {
+  it("visit_webpage retries on Radius HTTP 503 and throws after exhausting retries", async () => {
     await trustUrl("https://example.com/page");
-    jinaRetryConfig.delaysMs = [0, 0, 0];
+    radiusRetryConfig.delaysMs = [0, 0, 0];
+    let attempts = 0;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (_input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === "HEAD") {
         return new Response("", { status: 200, headers: { "content-type": "text/html" } });
       }
-      return new Response("Server error", { status: 500 });
+      attempts++;
+      return new Response("Unavailable", { status: 503 });
     });
 
     const executors = createDefaultToolExecutors({});
     await expect(executors.visitWebpage("https://example.com/page")).rejects.toThrow(
-      "Jina HTTP 500",
+      "visit_webpage failed: Radius HTTP 503: Unavailable",
     );
+    expect(attempts).toBe(3);
   });
 });
 
@@ -1026,7 +1051,7 @@ describe("core tool executors visit_webpage network error diagnostics", () => {
     vi.spyOn(globalThis, "fetch").mockRejectedValue(fetchError);
 
     const executors = createDefaultToolExecutors({});
-    // HEAD fails silently (caught), then Jina GET also fails — diagnosticFetch surfaces the cause.
+    // HEAD fails silently (caught), then the Radius POST also fails — diagnosticFetch surfaces the cause.
     await expect(executors.visitWebpage("https://brmlab.cz/test.png")).rejects.toThrow(
       /getaddrinfo ENOTFOUND/,
     );
@@ -1046,13 +1071,13 @@ describe("core tool executors visit_webpage network error diagnostics", () => {
 });
 
 describe("core tool executors visit_webpage newline cleanup", () => {
-  it("visit_webpage collapses excessive newlines in Jina content", async () => {
+  it("visit_webpage collapses excessive newlines in fetched content", async () => {
     await trustUrl("https://example.com/page");
     vi.spyOn(globalThis, "fetch").mockImplementation(async (_input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === "HEAD") {
         return new Response("", { status: 200, headers: { "content-type": "text/html" } });
       }
-      return new Response("line1\n\n\n\n\nline2", { status: 200 });
+      return radiusFetchResponse("line1\n\n\n\n\nline2");
     });
 
     const executors = createDefaultToolExecutors({});
@@ -1069,7 +1094,7 @@ describe("core tool executors visit_webpage LLM transcription", () => {
       if (init?.method === "HEAD") {
         return new Response("", { status: 200, headers: { "content-type": "text/html" } });
       }
-      return new Response("Nav menu\n\nActual content\n\nCookie banner", { status: 200 });
+      return radiusFetchResponse("Nav menu\n\nActual content\n\nCookie banner");
     });
 
     const modelAdapter = {
@@ -1080,7 +1105,7 @@ describe("core tool executors visit_webpage LLM transcription", () => {
 
     const executors = createDefaultToolExecutorsRaw({
       modelAdapter: modelAdapter as any,
-      authStorage: AuthStore.inMemory(),
+      authStorage: AuthStore.inMemory({ radius: { type: "api_key", key: "radius-key-123" } }),
       arc: "test-arc",
       toolsConfig: { visitWebpage: { model: "anthropic:claude-haiku" } },
     });
@@ -1106,7 +1131,7 @@ describe("core tool executors visit_webpage LLM transcription", () => {
       if (init?.method === "HEAD") {
         return new Response("", { status: 200, headers: { "content-type": "text/html" } });
       }
-      return new Response("Product page content", { status: 200 });
+      return radiusFetchResponse("Product page content");
     });
 
     const modelAdapter = {
@@ -1117,7 +1142,7 @@ describe("core tool executors visit_webpage LLM transcription", () => {
 
     const executors = createDefaultToolExecutorsRaw({
       modelAdapter: modelAdapter as any,
-      authStorage: AuthStore.inMemory(),
+      authStorage: AuthStore.inMemory({ radius: { type: "api_key", key: "radius-key-123" } }),
       arc: "test-arc",
       toolsConfig: { visitWebpage: { model: "anthropic:claude-haiku" } },
     });
@@ -1135,7 +1160,7 @@ describe("core tool executors visit_webpage LLM transcription", () => {
       if (init?.method === "HEAD") {
         return new Response("", { status: 200, headers: { "content-type": "text/html" } });
       }
-      return new Response("Raw content here", { status: 200 });
+      return radiusFetchResponse("Raw content here");
     });
 
     const modelAdapter = {
@@ -1144,7 +1169,7 @@ describe("core tool executors visit_webpage LLM transcription", () => {
 
     const executors = createDefaultToolExecutorsRaw({
       modelAdapter: modelAdapter as any,
-      authStorage: AuthStore.inMemory(),
+      authStorage: AuthStore.inMemory({ radius: { type: "api_key", key: "radius-key-123" } }),
       arc: "test-arc",
       toolsConfig: { visitWebpage: { model: "anthropic:claude-haiku" } },
     });
@@ -1159,7 +1184,7 @@ describe("core tool executors visit_webpage LLM transcription", () => {
       if (init?.method === "HEAD") {
         return new Response("", { status: 200, headers: { "content-type": "text/html" } });
       }
-      return new Response("Raw content", { status: 200 });
+      return radiusFetchResponse("Raw content");
     });
 
     const modelAdapter = {
@@ -1168,7 +1193,7 @@ describe("core tool executors visit_webpage LLM transcription", () => {
 
     const executors = createDefaultToolExecutorsRaw({
       modelAdapter: modelAdapter as any,
-      authStorage: AuthStore.inMemory(),
+      authStorage: AuthStore.inMemory({ radius: { type: "api_key", key: "radius-key-123" } }),
       arc: "test-arc",
     });
 
@@ -1257,8 +1282,8 @@ describe("core tool executors visit_webpage exact http_headers support", () => {
       const method = (init?.method ?? "GET").toUpperCase();
       const headers = (init?.headers ?? {}) as Record<string, string>;
 
-      if (url.startsWith("https://r.jina.ai/")) {
-        throw new Error("Jina reader should not be used when redirect target requires auth headers");
+      if (url.startsWith("https://radius.pi.dev/")) {
+        throw new Error("Radius web_fetch should not be used when redirect target requires auth headers");
       }
 
       if (url === sourceUrl && method === "HEAD") {
@@ -1498,7 +1523,7 @@ process.stdout.write("JPEG-WATERMARKED");
       throw new Error(`Unexpected fetch URL in test: ${url}`);
     });
 
-    const executors = createDefaultToolExecutors({ toolsConfig: { artifacts: { path: artifactsPath, url: "https://example.com/artifacts" }, imageGen: { model: "openrouter:google/gemini-3-pro-image-preview" }, jina: { maxImageBytes: 50 } },
+    const executors = createDefaultToolExecutors({ toolsConfig: { artifacts: { path: artifactsPath, url: "https://example.com/artifacts" }, imageGen: { model: "openrouter:google/gemini-3-pro-image-preview" }, web: { maxImageBytes: 50 } },
       authStorage: AuthStore.inMemory({ openrouter: { type: "api_key", key: "or-key" } }),
     });
 

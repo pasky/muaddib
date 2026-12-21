@@ -25,8 +25,10 @@ export type VisitWebpageExecutor = (url: string, query?: string) => Promise<Visi
 const DEFAULT_WEB_CONTENT_LIMIT = 40_000;
 const DEFAULT_IMAGE_LIMIT = 3_500_000;
 
-/** Jina reader retry config. Mutable for test override. */
-export const jinaRetryConfig = { delaysMs: [0, 30_000, 90_000] };
+const RADIUS_API_BASE = "https://radius.pi.dev/v1";
+
+/** Radius web API retry config (on 429/502/503). Mutable for test override. */
+export const radiusRetryConfig = { delaysMs: [0, 10_000, 30_000] };
 
 const networkBoundary = new NetworkBoundaryService();
 
@@ -148,32 +150,6 @@ export function resetWebRateLimiters(): void {
 }
 
 const MAX_VISIT_REDIRECTS = 10;
-const SEARCH_RESULT_URL_RE = /\bhttps?:\/\/[^\s<>"')\]]+/giu;
-
-function extractSearchResultUrls(body: string): string[] {
-  const seen = new Set<string>();
-  const urls: string[] = [];
-
-  for (const match of body.matchAll(SEARCH_RESULT_URL_RE)) {
-    const candidate = sanitizeExtractedUrlCandidate(match[0]);
-    try {
-      const normalized = new URL(candidate).toString();
-      if (seen.has(normalized)) {
-        continue;
-      }
-      seen.add(normalized);
-      urls.push(normalized);
-    } catch {
-      // Ignore malformed URL-like substrings from search snippets.
-    }
-  }
-
-  return urls;
-}
-
-function sanitizeExtractedUrlCandidate(value: string): string {
-  return value.replace(/[),.;:]+$/u, "");
-}
 
 function hasNonUserAgentHeaders(headers: Record<string, string>): boolean {
   return Object.entries(headers).some(
@@ -251,8 +227,6 @@ async function fetchVisitResponseWithRedirects(
 export function createDefaultWebSearchExecutor(
   options: ToolContext,
 ): WebSearchExecutor {
-
-
   return async (query: string): Promise<string> => {
     const trimmedQuery = query.trim();
     if (!trimmedQuery) {
@@ -261,30 +235,23 @@ export function createDefaultWebSearchExecutor(
 
     await searchRateLimiter.waitIfNeeded();
 
-    const url = `https://s.jina.ai/?q=${encodeURIComponent(trimmedQuery)}`;
-    const response = await diagnosticFetch(url, {
-      headers: buildJinaHeaders(await options.authStorage.getApiKey("jina"), {
-        "X-Respond-With": "no-content",
-      }),
+    const response = await radiusPost<RadiusSearchResponse>(options, "web_search", "/search", {
+      query: trimmedQuery,
     });
-
-    const body = (await response.text()).trim();
-    if (response.status === 422 && body.includes("No search results available for query")) {
+    if (response.results.length === 0) {
       return "No search results found. Try a different query.";
     }
 
-    if (!response.ok) {
-      throw new Error(`Search failed: Jina HTTP ${response.status}: ${body}`);
-    }
+    await networkBoundary.recordSearchResultUrls(
+      { arc: options.arc },
+      response.results.map((result) => result.url).filter((url) => URL.canParse(url)),
+    );
 
-    if (!body) {
-      return "No search results found. Try a different query.";
-    }
-
-    const resultUrls = extractSearchResultUrls(body);
-    await networkBoundary.recordSearchResultUrls({ arc: options.arc }, resultUrls);
-
-    return `## Search Results\n\n${body}`;
+    const formatted = response.results.map((result) => {
+      const published = result.publishDate ? `\nPublished: ${result.publishDate}` : "";
+      return `### ${result.title}\nURL: ${result.url}${published}\n${result.text.trim()}`;
+    });
+    return `## Search Results\n\n${formatted.join("\n\n")}`;
   };
 }
 
@@ -292,8 +259,8 @@ export function createDefaultVisitWebpageExecutor(
   options: ToolContext,
 ): VisitWebpageExecutor {
 
-  const maxWebContentLength = options.toolsConfig?.jina?.maxWebContentLength ?? DEFAULT_WEB_CONTENT_LIMIT;
-  const maxImageBytes = options.toolsConfig?.jina?.maxImageBytes ?? DEFAULT_IMAGE_LIMIT;
+  const maxWebContentLength = options.toolsConfig?.web?.maxWebContentLength ?? DEFAULT_WEB_CONTENT_LIMIT;
+  const maxImageBytes = options.toolsConfig?.web?.maxImageBytes ?? DEFAULT_IMAGE_LIMIT;
 
   return async (url: string, query?: string): Promise<VisitWebpageResult> => {
     const parsedUrl = new URL(url);
@@ -402,9 +369,7 @@ export function createDefaultVisitWebpageExecutor(
       return transcribeWebContent(body, url, query, options, maxWebContentLength);
     }
 
-    // Use Jina reader with retry/backoff.
-    const readerUrl = `https://r.jina.ai/${url}`;
-    const body = await fetchJinaWithRetry(readerUrl, await options.authStorage.getApiKey("jina"), options.logger);
+    const body = await fetchViaRadius(options, url, query);
 
     if (!body) {
       return `## Content from ${url}\n\n(Empty response)`;
@@ -448,38 +413,83 @@ async function tryReadLocalArtifact(
   return data;
 }
 
+interface RadiusSearchResponse {
+  results: Array<{ url: string; title: string; text: string; publishDate?: string }>;
+}
+
+interface RadiusWebFetchResponse {
+  results: Array<{ url: string; text: string; fullContent?: string; warnings?: string[] }>;
+  errors: Array<{ url: string; status?: number; message: string }>;
+}
+
 /**
- * Fetch from Jina reader with backoff retries on HTTP 451 and 5xx errors.
+ * Fetch one public page as markdown through Radius web_fetch (Parallel extract).
+ * A query becomes the extraction objective, focusing the excerpts.
  */
-async function fetchJinaWithRetry(
-  readerUrl: string,
-  jinaApiKey: string | undefined,
-  logger: ToolContext["logger"],
-): Promise<string> {
-  for (let attempt = 0; attempt < jinaRetryConfig.delaysMs.length; attempt++) {
-    const delay = jinaRetryConfig.delaysMs[attempt];
+async function fetchViaRadius(options: ToolContext, url: string, query: string | undefined): Promise<string> {
+  const response = await radiusPost<RadiusWebFetchResponse>(options, "visit_webpage", "/web_fetch", {
+    urls: [url],
+    output: "full",
+    ...(query ? { objective: query } : {}),
+  });
+
+  const result = response.results[0];
+  if (!result) {
+    const error = response.errors[0];
+    const status = error?.status ? `HTTP ${error.status}: ` : "";
+    throw new Error(`visit_webpage failed: could not read ${url}: ${status}${error?.message ?? "no content returned"}`);
+  }
+
+  const body = (result.fullContent ?? result.text).trim();
+  const warnings = (result.warnings ?? []).map((warning) => `_Warning: ${warning}_`);
+  return [...warnings, body].filter(Boolean).join("\n\n");
+}
+
+/**
+ * POST to the Radius web API (search/fetch billed to the org's credit),
+ * retrying on rate limiting and upstream unavailability.
+ */
+async function radiusPost<T>(
+  options: ToolContext,
+  toolName: string,
+  path: string,
+  body: Record<string, unknown>,
+): Promise<T> {
+  const apiKey = await options.authStorage.getApiKey("radius");
+  if (!apiKey) {
+    throw new Error(`${toolName} requires a Radius API key (auth.json key 'radius').`);
+  }
+
+  const { delaysMs } = radiusRetryConfig;
+  for (let attempt = 0; ; attempt++) {
+    const delay = delaysMs[attempt];
     if (delay > 0) {
-      logger?.info(`Waiting ${delay / 1000}s before Jina retry ${attempt + 1}/${jinaRetryConfig.delaysMs.length}`);
+      options.logger?.info(`Waiting ${delay / 1000}s before Radius retry ${attempt + 1}/${delaysMs.length}`);
       await new Promise((r) => setTimeout(r, delay));
     }
 
-    const response = await diagnosticFetch(readerUrl, {
-      headers: buildJinaHeaders(jinaApiKey),
+    const response = await diagnosticFetch(`${RADIUS_API_BASE}${path}`, {
+      method: "POST",
+      headers: {
+        "User-Agent": "muaddib/1.0",
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(body),
     });
 
-    if ((response.status === 451 || response.status >= 500) && attempt < jinaRetryConfig.delaysMs.length - 1) {
+    const retryable = response.status === 429 || response.status === 502 || response.status === 503;
+    if (retryable && attempt < delaysMs.length - 1) {
+      await response.body?.cancel();
       continue;
     }
 
-    const body = (await response.text()).trim();
+    const text = await response.text();
     if (!response.ok) {
-      throw new Error(`visit_webpage failed: Jina HTTP ${response.status}: ${body}`);
+      throw new Error(`${toolName} failed: Radius HTTP ${response.status}: ${text.trim()}`);
     }
-    return body;
+    return JSON.parse(text) as T;
   }
-
-  // Unreachable.
-  throw new Error("Jina retry loop exhausted");
 }
 
 const WEB_TRANSCRIPT_SYSTEM_PROMPT =
@@ -592,20 +602,6 @@ function toolResultFromVisitWebpageOutput(url: string, output: VisitWebpageResul
   };
 }
 
-
-function buildJinaHeaders(apiKey?: string, extras: Record<string, string> = {}): Record<string, string> {
-  const headers: Record<string, string> = {
-    "User-Agent": "muaddib/1.0",
-    Accept: "text/plain",
-    ...extras,
-  };
-
-  if (apiKey) {
-    headers.Authorization = `Bearer ${apiKey}`;
-  }
-
-  return headers;
-}
 
 function buildVisitHeaders(
   options: ToolContext,

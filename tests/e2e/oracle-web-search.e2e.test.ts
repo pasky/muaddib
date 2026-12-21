@@ -3,11 +3,11 @@
  *
  * Exercises: IrcRoomMonitor → RoomMessageHandler → CommandExecutor
  * → SessionRunner → Agent loop → oracle tool → nested SessionRunner
- * → web_search tool → Jina fetch → oracle result → final IRC response.
+ * → web_search tool → Radius search → oracle result → final IRC response.
  *
  * Mock boundaries:
  *   - `streamSimple` on the shared `piAiModels` instance (scripted LLM responses)
- *   - global `fetch` (for Jina web search API)
+ *   - global `fetch` (for the Radius web search API)
  */
 
 import { rm } from "node:fs/promises";
@@ -46,13 +46,18 @@ vi.mock("../../src/models/pi-ai-models.js", async () => {
 
 // ── Test data ──
 
-const FAKE_JINA_SEARCH_RESPONSE = `Title: Dune novel - Wikipedia
-URL: https://en.wikipedia.org/wiki/Dune_(novel)
-Description: Dune is a 1965 epic science fiction novel by Frank Herbert.
-
-Title: Dune Universe - Fandom
-URL: https://dune.fandom.com/wiki/Dune
-Description: The Dune universe is the setting of the Dune novels.`;
+const FAKE_SEARCH_RESULTS = [
+  {
+    url: "https://en.wikipedia.org/wiki/Dune_(novel)",
+    title: "Dune novel - Wikipedia",
+    text: "Dune is a 1965 epic science fiction novel by Frank Herbert.",
+  },
+  {
+    url: "https://dune.fandom.com/wiki/Dune",
+    title: "Dune Universe - Fandom",
+    text: "The Dune universe is the setting of the Dune novels.",
+  },
+];
 
 // ── Test suite ──
 
@@ -71,12 +76,9 @@ describe("E2E: Oracle with nested web_search", () => {
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
 
-      if (url.startsWith("https://s.jina.ai/")) {
+      if (url === "https://radius.pi.dev/v1/search") {
         fetchCalls.push({ url, init });
-        return new Response(FAKE_JINA_SEARCH_RESPONSE, {
-          status: 200,
-          headers: { "Content-Type": "text/plain" },
-        });
+        return Response.json({ results: FAKE_SEARCH_RESULTS });
       }
 
       return originalFetch(input, init as any);
@@ -135,15 +137,11 @@ describe("E2E: Oracle with nested web_search", () => {
       message: "muaddib: !s tell me about the Dune novel",
     });
 
-    // ── Verify Jina web search fetch was called ──
+    // ── Verify Radius web search was called ──
     expect(fetchCalls).toHaveLength(1);
-    const jinaCall = fetchCalls[0];
-    expect(jinaCall.url).toContain("https://s.jina.ai/?q=");
-    expect(jinaCall.url).toContain(encodeURIComponent("Dune novel Frank Herbert"));
-    expect(jinaCall.init?.headers).toMatchObject({
-      Authorization: "Bearer jina-fake-key",
-      "X-Respond-With": "no-content",
-    });
+    const searchCall = fetchCalls[0];
+    expect(JSON.parse(String(searchCall.init?.body))).toEqual({ query: "Dune novel Frank Herbert" });
+    expect(searchCall.init?.headers).toMatchObject({ Authorization: "Bearer radius-fake-key" });
 
     // ── Verify all 6 streamSimple calls happened ──
     expect(mockState.calls).toHaveLength(6);

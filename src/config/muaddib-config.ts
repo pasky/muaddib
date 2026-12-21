@@ -31,7 +31,7 @@ export interface ImageGenConfig {
   timeoutMs?: number;
 }
 
-export interface JinaConfig {
+export interface WebConfig {
   maxWebContentLength?: number;
   maxImageBytes?: number;
 }
@@ -164,7 +164,7 @@ export interface ToolsConfig {
   oracle?: OracleConfig;
   deepResearch?: DeepResearchConfig;
   imageGen?: ImageGenConfig;
-  jina?: JinaConfig;
+  web?: WebConfig;
   visitWebpage?: VisitWebpageConfig;
   gondolin?: GondolinConfig;
   memory?: MemoryConfig;

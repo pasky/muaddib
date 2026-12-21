@@ -86,7 +86,7 @@ All muaddib data lives in `$MUADDIB_HOME` (defaults to `~/.muaddib/`):
 
 2. Copy `auth.json.example` to `~/.muaddib/auth.json` and set your API keys:
    - Provider keys (`anthropic`, `openai`, `openrouter`, `deepseek`, etc.)
-   - Tool keys (`jina`, `brave`)
+   - Tool keys (`radius` for web search/fetch)
    - Room tokens (`discord`, `slack-app`, `slack-{workspaceId}`)
    - Optionally, `subscriptions` in `config.json` bills a provider to a subscription login from pi's `auth.json` (e.g. ChatGPT for `openai`), keeping the API key as fallback.
 

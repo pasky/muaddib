@@ -6,7 +6,7 @@
   "openai": { "type": "api_key", "key": "your-openai-api-key-here" },
   "openrouter": { "type": "api_key", "key": "your-openrouter-api-key-here" },
 
-  "jina": { "type": "api_key", "key": "your-jina-api-key-here" },
+  "radius": { "type": "api_key", "key": "your-radius-service-account-api-key-here" },
   "atlassian-corp": { "type": "api_key", "key": "your-atlassian-api-token-for-confluence-here" },
   "gitlab-corp": { "type": "api_key", "key": "your-gitlab-token-for-glab-here" },
   "wiki-ssh": { "type": "api_key", "key": "-----BEGIN OPENSSH PRIVATE KEY-----\nyour-unencrypted-ssh-private-key-here-with-newlines-as-\\n\n-----END OPENSSH PRIVATE KEY-----\n" },

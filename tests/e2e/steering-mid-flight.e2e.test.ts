@@ -9,7 +9,7 @@
  *
  * Mock boundaries:
  *   - `streamSimple` on the shared `piAiModels` instance (scripted LLM responses)
- *   - global `fetch` (for Jina web search API — also triggers second message)
+ *   - global `fetch` (for the Radius web search API — also triggers second message)
  */
 
 import { rm } from "node:fs/promises";
@@ -48,9 +48,9 @@ vi.mock("../../src/models/pi-ai-models.js", async () => {
 
 // ── Test data ──
 
-const FAKE_JINA_RESPONSE = `Title: Weather today
-URL: https://weather.example.com
-Description: It is sunny and 25°C today.`;
+const FAKE_SEARCH_RESULTS = [
+  { url: "https://weather.example.com", title: "Weather today", text: "It is sunny and 25°C today." },
+];
 
 // ── Test suite ──
 
@@ -101,7 +101,7 @@ describe("E2E: Steering mid-flight", () => {
       textStream("Used web_search for weather data and incorporated the steered sunscreen follow-up."),
     ];
 
-    // During the Jina fetch, inject a second IRC message from the same user.
+    // During the search fetch, inject a second IRC message from the same user.
     // We must ensure the second message is fully enqueued in the steering
     // queue *before* the fetch resolves (which completes the tool and
     // triggers the turn_end where steering is drained).
@@ -117,7 +117,7 @@ describe("E2E: Steering mid-flight", () => {
             ? input.toString()
             : input.url;
 
-      if (url.startsWith("https://s.jina.ai/")) {
+      if (url === "https://radius.pi.dev/v1/search") {
         // Start processing the second message (this enters the handler
         // synchronously up to the enqueue point, then awaits completion).
         const secondDone = monitor.processMessageEvent({
@@ -137,10 +137,7 @@ describe("E2E: Steering mid-flight", () => {
         // which happens after this fetch completes. We don't await it here.
         void secondDone;
 
-        return new Response(FAKE_JINA_RESPONSE, {
-          status: 200,
-          headers: { "Content-Type": "text/plain" },
-        });
+        return Response.json({ results: FAKE_SEARCH_RESULTS });
       }
 
       return originalFetch(input, init as any);

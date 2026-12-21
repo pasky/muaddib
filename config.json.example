@@ -12,8 +12,10 @@
       "thresholdSeconds": 30
     },
     "tools": {
-      "jina": {
-        "_comment": "Jina API key goes in auth.json (key name: 'jina') for 20rpm→500rpm. No secret fields here."
+      "web": {
+        "_comment": "web_search/visit_webpage use Radius (radius.earendil.com, Parallel-backed; org must enable web search) with a service-account API key in auth.json (key name: 'radius').",
+        "maxWebContentLength": 40000,
+        "maxImageBytes": 3500000
       },
       "artifacts": {
         "path": "artifacts",

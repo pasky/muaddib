@@ -279,8 +279,8 @@ export async function createE2EContext(): Promise<E2EContext> {
  *
  * Starts from `config.json.example` (the canonical shape reference) and applies
  * test-specific overrides:
- *   - Fake provider API keys (including jina, which lives in `providers.jina`
- *     rather than `agent.tools.jina` — jina auth belongs in auth.json, not config)
+ *   - Fake provider API keys (including radius, which lives in `providers.radius`
+ *     rather than `agent.tools.*` — tool auth belongs in auth.json, not config)
  *   - Test-specific model overrides (oracle must use anthropic for assertion checks)
  *   - Refusal fallback model pinned to the value expected by refusal-fallback tests
  *   - IRC varlink socket path redirected to the fake test socket
@@ -292,8 +292,7 @@ export function e2eConfig(): Record<string, unknown> {
       openai: { apiKey: "sk-fake-openai-key" },
       anthropic: { apiKey: "sk-fake-anthropic-key" },
       openrouter: { apiKey: "sk-fake-openrouter-key" },
-      // jina auth belongs in auth.json (providers block), not agent.tools.jina
-      jina: { apiKey: "jina-fake-key" },
+      radius: { apiKey: "radius-fake-key" },
     },
     agent: {
       // Pin refusal fallback model to value asserted in refusal-fallback.e2e.test.ts
@@ -321,7 +320,7 @@ export function e2eConfig(): Record<string, unknown> {
 /**
  * Extract API keys from `providers.*.apiKey` in config data into AuthStorageData format.
  *
- * All service credentials (including jina) must live under `providers.*`
+ * All service credentials (including radius) must live under `providers.*`
  * in test config objects. The `agent.tools.*` section carries only non-secret
  * options (model names, limits, etc.); secrets go in auth.json in production
  * and in `providers.*` in tests.

@@ -8,7 +8,7 @@
  * Mock boundaries:
  *   - `streamSimple` on the shared `piAiModels` instance (scripted LLM responses)
  *   - `completeSimple` on the shared `piAiModels` instance (context reducer)
- *   - global `fetch` (for Jina web search API)
+ *   - global `fetch` (for the Radius web search API)
  */
 
 import { rm } from "node:fs/promises";
@@ -63,13 +63,18 @@ vi.mock("../../src/models/pi-ai-models.js", async () => {
 
 // ── Test data ──
 
-const FAKE_JINA_SEARCH_RESPONSE = `Title: TypeScript Handbook
-URL: https://www.typescriptlang.org/docs/handbook/
-Description: The TypeScript Handbook is a comprehensive guide to the TypeScript language.
-
-Title: TypeScript - Wikipedia
-URL: https://en.wikipedia.org/wiki/TypeScript
-Description: TypeScript is a programming language developed by Microsoft.`;
+const FAKE_SEARCH_RESULTS = [
+  {
+    url: "https://www.typescriptlang.org/docs/handbook/",
+    title: "TypeScript Handbook",
+    text: "The TypeScript Handbook is a comprehensive guide to the TypeScript language.",
+  },
+  {
+    url: "https://en.wikipedia.org/wiki/TypeScript",
+    title: "TypeScript - Wikipedia",
+    text: "TypeScript is a programming language developed by Microsoft.",
+  },
+];
 
 const TOOL_SUMMARY_TEXT = "Used web_search to find TypeScript documentation. Found the TypeScript Handbook and Wikipedia article about TypeScript.";
 
@@ -83,8 +88,7 @@ function scenario2Config(): Record<string, unknown> {
     providers: {
       openai: { apiKey: "sk-fake-openai-key" },
       anthropic: { apiKey: "sk-fake-anthropic-key" },
-      // jina auth belongs in providers (auth.json equivalent), not agent.tools.jina
-      jina: { apiKey: "jina-fake-key" },
+      radius: { apiKey: "radius-fake-key" },
     },
     rooms: {
       common: {
@@ -107,7 +111,7 @@ function scenario2Config(): Record<string, unknown> {
 
 describe("E2E: Context reduction + multi-tool + tool summary", () => {
   let ctx: E2EContext;
-  let fetchCalls: Array<{ url: string }>;
+  let fetchCalls: Array<{ url: string; body: string }>;
   let originalFetch: typeof globalThis.fetch;
 
   beforeEach(async () => {
@@ -123,12 +127,9 @@ describe("E2E: Context reduction + multi-tool + tool summary", () => {
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
 
-      if (url.startsWith("https://s.jina.ai/")) {
-        fetchCalls.push({ url });
-        return new Response(FAKE_JINA_SEARCH_RESPONSE, {
-          status: 200,
-          headers: { "Content-Type": "text/plain" },
-        });
+      if (url === "https://radius.pi.dev/v1/search") {
+        fetchCalls.push({ url, body: String(init?.body) });
+        return Response.json({ results: FAKE_SEARCH_RESULTS });
       }
 
       return originalFetch(input, init as any);
@@ -196,9 +197,9 @@ describe("E2E: Context reduction + multi-tool + tool summary", () => {
     const reducerCall = completeSimpleCalls[0];
     expect((reducerCall.model as any).provider).toBe("openai");
 
-    // ── Verify Jina web search fetch was called ──
+    // ── Verify Radius web search was called ──
     expect(fetchCalls).toHaveLength(1);
-    expect(fetchCalls[0].url).toContain("TypeScript");
+    expect(fetchCalls[0].body).toContain("TypeScript");
 
     // ── Verify all 3 streamSimple calls happened ──
     expect(mockState.calls).toHaveLength(3);
@@ -264,7 +265,7 @@ describe("E2E: Context reduction + multi-tool + tool summary", () => {
       textStream("Rust is a systems programming language focused on safety and performance."),
     ];
 
-    // ── Script fetch for Jina ──
+    // ── Script fetch for Radius search ──
     fetchCalls = [];
 
     const runtime = buildRuntime(ctx, cfg);
