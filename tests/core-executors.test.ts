@@ -1,5 +1,7 @@
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -1160,6 +1162,63 @@ describe("core tool executors visit_webpage network error diagnostics", () => {
   });
 });
 
+describe("host-side fetches of internal addresses", () => {
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+  /** An internal service; `requests` must stay empty. */
+  async function withInternalServer(run: (port: number, requests: string[]) => Promise<void>): Promise<void> {
+    const requests: string[] = [];
+    const server = createServer((request, response) => {
+      requests.push(`${request.method} ${request.url}`);
+      response.writeHead(200, { "content-type": "image/png" }).end(png);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      await run((server.address() as AddressInfo).port, requests);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  }
+
+  it.each(["127.0.0.1", "localhost", "[::ffff:127.0.0.1]"])("visit_webpage refuses %s without telling Radius", async (host) => {
+    await withInternalServer(async (port, requests) => {
+      const url = `http://${host}:${port}/cam.png`;
+      await trustUrl(url);
+      const fetchSpy = vi.spyOn(globalThis, "fetch");
+      await expect(createDefaultToolExecutors().visitWebpage(url)).rejects.toThrow(/internal or blocked address/);
+      expect(requests).toEqual([]);
+      expect(fetchSpy.mock.calls.map(([input]) => String(input))).toEqual([url]);
+    });
+  });
+
+  it("visit_webpage refuses a redirect to an internal address", async () => {
+    await withInternalServer(async (port, requests) => {
+      await trustUrl("https://example.com/cam.png");
+      const realFetch = globalThis.fetch;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) =>
+        String(input) === "https://example.com/cam.png"
+          ? new Response(null, { status: 302, headers: { location: `http://127.0.0.1:${port}/cam.png` } })
+          : await realFetch(input, init));
+      await expect(createDefaultToolExecutors().visitWebpage("https://example.com/cam.png"))
+        .rejects.toThrow(/internal or blocked address/);
+      expect(requests).toEqual([]);
+    });
+  });
+
+  it("generate_image refuses internal reference images", async () => {
+    await withInternalServer(async (port, requests) => {
+      const executors = createDefaultToolExecutors({
+        toolsConfig: { imageGen: { model: "openrouter:google/gemini-3-pro-image-preview" } },
+        authStorage: AuthStore.inMemory({ openrouter: { type: "api_key", key: "or-key" } }),
+      });
+      await expect(executors.generateImage({ prompt: "Edit", image_urls: [`http://localhost:${port}/cam.png`] }))
+        .rejects.toThrow(/internal or blocked address/);
+      expect(requests).toEqual([]);
+    });
+  });
+});
+
 describe("core tool executors visit_webpage newline cleanup", () => {
   it("visit_webpage collapses excessive newlines in fetched content", async () => {
     await trustUrl("https://example.com/page");
@@ -1538,8 +1597,10 @@ describe("core tool executors generate_image support", () => {
     expect(openRouterRequestBody.input_references[0].image_url.url).toMatch(/^data:image\/png;base64,/);
   });
 
-  it("generate_image fetches configured artifact viewer reference URLs as raw image URLs", async () => {
+  it("generate_image reads local artifact reference images from disk", async () => {
     const { artifactsPath } = await makeArtifactsDir();
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    await writeFile(join(artifactsPath, "ref.png"), png);
 
     const fetchedUrls: string[] = [];
     let openRouterRequestBody: any = null;
@@ -1547,24 +1608,6 @@ describe("core tool executors generate_image support", () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       fetchedUrls.push(url);
-
-      if (url === "https://example.com/artifacts/ref.png") {
-        return new Response(Uint8Array.from([9]), {
-          status: 200,
-          headers: {
-            "content-type": "image/png",
-          },
-        });
-      }
-
-      if (url === "https://example.com/artifacts/?ref.png") {
-        return new Response("<html>viewer</html>", {
-          status: 200,
-          headers: {
-            "content-type": "text/html",
-          },
-        });
-      }
 
       if (url === "https://openrouter.ai/api/v1/images") {
         openRouterRequestBody = JSON.parse(String(init?.body ?? "{}"));
@@ -1592,12 +1635,12 @@ describe("core tool executors generate_image support", () => {
 
     await executors.generateImage({
       prompt: "Edit this reference",
-      image_urls: ["https://example.com/artifacts/?ref.png"],
+      image_urls: ["https://example.com/artifacts/?ref.png", "https://example.com/artifacts/ref.png"],
     });
 
-    expect(fetchedUrls).toContain("https://example.com/artifacts/ref.png");
-    expect(fetchedUrls).not.toContain("https://example.com/artifacts/?ref.png");
-    expect(openRouterRequestBody.input_references[0].image_url.url).toBe("data:image/png;base64,CQ==");
+    expect(fetchedUrls).toEqual(["https://openrouter.ai/api/v1/images"]);
+    const dataUrl = `data:image/png;base64,${png.toString("base64")}`;
+    expect(openRouterRequestBody.input_references.map((reference: any) => reference.image_url.url)).toEqual([dataUrl, dataUrl]);
   });
 
   it("generate_image watermarks and re-encodes as JPEG before applying the size cap", async () => {

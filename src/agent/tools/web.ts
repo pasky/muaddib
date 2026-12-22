@@ -2,9 +2,11 @@ import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
 
 import { Type } from "typebox";
+import type { Dispatcher } from "undici";
 
 import type { ToolContext, MuaddibTool } from "./types.js";
 import { resolveLocalArtifactFilePath } from "./url-utils.js";
+import { BlockedAddressError, createGuardedDispatcher } from "../gondolin/network.js";
 import { NetworkBoundaryService } from "../network-boundary-service.js";
 import { getRedirectTarget, recordNetworkTrustEvent } from "../network-boundary.js";
 import { responseText } from "../message.js";
@@ -38,15 +40,17 @@ const networkBoundary = new NetworkBoundaryService();
  * Wrap a fetch call to surface the `.cause` from Node's opaque "fetch failed" TypeError.
  * Node 18+ fetch throws `TypeError("fetch failed")` for network-level errors
  * (DNS, connection refused, TLS, etc.) with the real reason buried in `.cause`.
+ * A BlockedAddressError is rethrown as is.
  */
-async function diagnosticFetch(
+export async function diagnosticFetch(
   input: RequestInfo | URL,
-  init?: RequestInit,
+  init?: RequestInit & { dispatcher?: Dispatcher },
 ): Promise<Response> {
   try {
     return await fetch(input, init);
   } catch (err: unknown) {
     const cause = (err as { cause?: unknown }).cause;
+    if (cause instanceof BlockedAddressError) throw cause;
     const causeMsg = cause instanceof Error ? cause.message : cause ? String(cause) : "";
     const baseMsg = err instanceof Error ? err.message : String(err);
     const detail = causeMsg && !baseMsg.includes(causeMsg) ? `${baseMsg}: ${causeMsg}` : baseMsg;
@@ -199,7 +203,10 @@ interface VisitResponseWithRedirectsResult {
 async function fetchVisitResponseWithRedirects(
   options: ToolContext,
   startUrl: string,
-  init: Omit<RequestInit, "headers" | "redirect"> & { headers?: Record<string, string> },
+  init: Omit<RequestInit, "headers" | "redirect"> & {
+    headers?: Record<string, string>;
+    dispatcher: Dispatcher;
+  },
 ): Promise<VisitResponseWithRedirectsResult> {
   let currentUrl = startUrl;
   let sawAuthHeaders = false;
@@ -282,6 +289,7 @@ export function createDefaultVisitWebpageExecutor(
 
   const maxWebContentLength = options.toolsConfig?.web?.maxWebContentLength ?? DEFAULT_WEB_CONTENT_LIMIT;
   const maxImageBytes = options.toolsConfig?.web?.maxImageBytes ?? DEFAULT_IMAGE_LIMIT;
+  const dispatcher = createGuardedDispatcher(options.toolsConfig?.gondolin?.blockedCidrs);
 
   return async (url: string, query?: string): Promise<VisitWebpageResult> => {
     const parsedUrl = new URL(url);
@@ -312,6 +320,7 @@ export function createDefaultVisitWebpageExecutor(
     let contentType = "";
     try {
       const { response: headResponse, sawAuthHeaders } = await fetchVisitResponseWithRedirects(options, url, {
+        dispatcher,
         method: "HEAD",
         headers: baseRequestHeaders,
       });
@@ -328,12 +337,14 @@ export function createDefaultVisitWebpageExecutor(
         }
       }
     } catch (err) {
+      if (err instanceof BlockedAddressError) throw err;
       // Recovery strategy: some sites disallow HEAD; continue with reader fallback.
       options.logger?.debug(`HEAD ${url} failed: ${err instanceof Error ? err.message : String(err)}`);
     }
 
     if (contentType.startsWith("image/") && !contentType.includes("svg")) {
       const { response: imageResponse } = await fetchVisitResponseWithRedirects(options, url, {
+        dispatcher,
         headers: baseRequestHeaders,
       });
       if (!imageResponse.ok) {
@@ -360,6 +371,7 @@ export function createDefaultVisitWebpageExecutor(
 
     if (hasAuthHeaders) {
       const { response } = await fetchVisitResponseWithRedirects(options, url, {
+        dispatcher,
         headers: baseRequestHeaders,
       });
 

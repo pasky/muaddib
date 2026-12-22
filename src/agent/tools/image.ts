@@ -1,7 +1,9 @@
 import { execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
 
 import { calculateCost, type Usage } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
+import type { Dispatcher } from "undici";
 
 import { recordUsage } from "../../cost/cost-span.js";
 import { LLM_CALL_TYPE } from "../../cost/llm-call-type.js";
@@ -10,10 +12,11 @@ import { emptyUsage } from "../../cost/usage.js";
 import { parseModelSpec } from "../../models/model-spec.js";
 import { piAiModels } from "../../models/pi-ai-models.js";
 import { stringifyError, toConfiguredString } from "../../utils/index.js";
+import { createGuardedDispatcher } from "../gondolin/network.js";
 import { writeArtifactBytes } from "./artifact-storage.js";
 import type { ToolContext, MuaddibTool } from "./types.js";
-import { extractLocalArtifactPath } from "./url-utils.js";
-import { RADIUS_API_BASE } from "./web.js";
+import { resolveLocalArtifactFilePath } from "./url-utils.js";
+import { diagnosticFetch, RADIUS_API_BASE } from "./web.js";
 
 export interface GenerateImageInput {
   prompt: string;
@@ -94,6 +97,7 @@ export function createDefaultGenerateImageExecutor(
 ): GenerateImageExecutor {
 
   const maxImageBytes = options.toolsConfig?.web?.maxImageBytes ?? DEFAULT_IMAGE_LIMIT;
+  const dispatcher = createGuardedDispatcher(options.toolsConfig?.gondolin?.blockedCidrs);
   const timeoutMs = options.toolsConfig?.imageGen?.timeoutMs ?? DEFAULT_IMAGE_GEN_TIMEOUT_MS;
 
   return async (input: GenerateImageInput): Promise<GenerateImageResult> => {
@@ -128,7 +132,7 @@ export function createDefaultGenerateImageExecutor(
         throw new Error("generate_image.image_urls entries must be non-empty URLs.");
       }
 
-      references.push(await fetchReferenceImage(imageUrl, maxImageBytes, options.toolsConfig?.artifacts?.url));
+      references.push(await loadReferenceImage(options, imageUrl, maxImageBytes, dispatcher));
     }
 
     const request: ImageGenerationRequest = { apiKey, modelId: modelSpec.modelId, timeoutMs, prompt, references };
@@ -358,21 +362,51 @@ function sniffImageMimeType(bytes: Buffer): string | undefined {
   return undefined;
 }
 
-async function fetchReferenceImage(
+async function loadReferenceImage(
+  options: ToolContext,
   imageUrl: string,
   maxImageBytes: number,
-  artifactsUrl: string | undefined,
+  dispatcher: Dispatcher,
 ): Promise<ReferenceImage> {
-  const fetchUrl = toRawArtifactReferenceUrl(imageUrl, artifactsUrl);
-  const parsedUrl = new URL(fetchUrl);
+  // The artifacts host may resolve to an internal address, so our own artifacts are never fetched.
+  const artifacts = options.toolsConfig?.artifacts;
+  const artifactPath = resolveLocalArtifactFilePath(imageUrl, artifacts?.url, artifacts?.path);
+  const { bytes, mimeType } = artifactPath
+    ? await readArtifactImage(imageUrl, artifactPath)
+    : await fetchImage(imageUrl, dispatcher);
+
+  if (bytes.length > maxImageBytes) {
+    throw new Error(
+      `Failed to fetch reference image ${imageUrl}: Image too large (${bytes.length} bytes). Maximum allowed: ${maxImageBytes} bytes.`,
+    );
+  }
+
+  return { data: bytes.toString("base64"), mimeType };
+}
+
+async function readArtifactImage(imageUrl: string, path: string): Promise<{ bytes: Buffer; mimeType: string }> {
+  const bytes = await readFile(path);
+  const mimeType = sniffImageMimeType(bytes);
+  if (!mimeType) {
+    throw new Error(`Failed to fetch reference image ${imageUrl}: artifact is not a PNG, JPEG, WebP or GIF image.`);
+  }
+  return { bytes, mimeType };
+}
+
+async function fetchImage(
+  imageUrl: string,
+  dispatcher: Dispatcher,
+): Promise<{ bytes: Buffer; mimeType: string }> {
+  const parsedUrl = new URL(imageUrl);
   if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
     throw new Error(`Failed to fetch reference image ${imageUrl}: URL must use http:// or https://.`);
   }
 
-  const response = await fetch(fetchUrl, {
+  const response = await diagnosticFetch(imageUrl, {
     headers: {
       "User-Agent": "muaddib/1.0",
     },
+    dispatcher,
   });
 
   if (!response.ok) {
@@ -386,27 +420,7 @@ async function fetchReferenceImage(
     );
   }
 
-  const imageBytes = Buffer.from(await response.arrayBuffer());
-  if (imageBytes.length > maxImageBytes) {
-    throw new Error(
-      `Failed to fetch reference image ${imageUrl}: Image too large (${imageBytes.length} bytes). Maximum allowed: ${maxImageBytes} bytes.`,
-    );
-  }
-
-  return { data: imageBytes.toString("base64"), mimeType: contentType };
-}
-
-function toRawArtifactReferenceUrl(imageUrl: string, artifactsUrl: string | undefined): string {
-  const artifactPath = extractLocalArtifactPath(imageUrl, artifactsUrl);
-  if (!artifactPath || !artifactsUrl) {
-    return imageUrl;
-  }
-
-  const encodedPath = artifactPath
-    .split("/")
-    .map((segment) => encodeURIComponent(segment))
-    .join("/");
-  return `${artifactsUrl.replace(/\/+$/, "")}/${encodedPath}`;
+  return { bytes: Buffer.from(await response.arrayBuffer()), mimeType: contentType };
 }
 
 /**

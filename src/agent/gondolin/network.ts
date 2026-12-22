@@ -1,137 +1,105 @@
 /**
  * Network filtering helpers for Gondolin VMs.
  *
- * CIDR/IP math, internal-range blocking, the factory for Gondolin's
- * httpHooks option that gates outbound HTTP from the sandbox, and the
- * factory for its credential-injecting SSH egress proxy.
+ * The destination IP policy (shared with host-side fetches), the factory for
+ * Gondolin's httpHooks option that gates outbound HTTP from the sandbox, and
+ * the factory for its credential-injecting SSH egress proxy.
  */
 
 import { generateKeyPair } from "node:crypto";
+import type { LookupAddress, LookupOptions } from "node:dns";
+import { lookup } from "node:dns/promises";
 import { readFile } from "node:fs/promises";
+import { BlockList, isIP, isIPv6 } from "node:net";
 import { promisify } from "node:util";
 
-import type { VMOptions } from "@earendil-works/gondolin";
+import type { CreateHttpHooksOptions, HttpIpAllowInfo, VMOptions } from "@earendil-works/gondolin";
+import { Agent, buildConnector, type Dispatcher } from "undici";
 
 import type { Logger } from "../../app/logging.js";
 import { NetworkBoundaryService } from "../network-boundary-service.js";
 import { getRedirectTarget } from "../network-boundary.js";
 import { resolveLocalArtifactFilePath } from "../tools/url-utils.js";
 
-// ── CIDR / IP math ─────────────────────────────────────────────────────────
+// ── Destination IP policy ──────────────────────────────────────────────────
 
-const INTERNAL_HTTP_BLOCKED_CIDRS = [
-  // IPv4
-  "0.0.0.0/8",
-  "10.0.0.0/8",
-  "127.0.0.0/8",
-  "169.254.0.0/16",
-  "172.16.0.0/12",
-  "192.168.0.0/16",
-  "100.64.0.0/10",
-  "255.0.0.0/8",
-  // IPv6
-  "::/128",
-  "::1/128",
-  "fc00::/7",
-  "fe80::/10",
-] as const;
-
-function extractIPv4MappedIp(ip: string): string | null {
-  const lower = ip.toLowerCase();
-  if (!lower.startsWith("::ffff:")) return null;
-  const mapped = ip.slice("::ffff:".length);
-  return mapped.includes(".") ? mapped : null;
+/** Refused by the destination IP policy before any connection was made. */
+export class BlockedAddressError extends Error {
+  constructor(hostname: string) {
+    super(`Access to ${hostname} refused: it is an internal or blocked address.`);
+    this.name = "BlockedAddressError";
+  }
 }
 
-function isInternalHttpBlockedIp(ip: string): boolean {
-  if (INTERNAL_HTTP_BLOCKED_CIDRS.some((cidr) => isIpInCidr(ip, cidr))) {
-    return true;
+/**
+ * The createHttpHooks options deciding which IPs may be connected to, for the VM
+ * and for host-side fetches alike: gondolin's own internal ranges (loopback,
+ * RFC-1918, link-local, CGNAT, ...) plus the configured blockedCidrs.
+ */
+function destinationIpPolicy(blockedCidrs: string[]): Pick<CreateHttpHooksOptions, "blockInternalRanges" | "isIpAllowed"> {
+  const blockList = new BlockList();
+  for (const cidr of blockedCidrs) {
+    const [, address, prefixLength] = /^([^/]+)\/(\d+)$/u.exec(cidr) ?? [];
+    try {
+      blockList.addSubnet(address, Number(prefixLength), isIPv6(address) ? "ipv6" : "ipv4");
+    } catch (error) {
+      throw new Error(`Invalid agent.tools.gondolin.blockedCidrs entry: ${JSON.stringify(cidr)}`, { cause: error });
+    }
   }
-
-  const mappedIpv4 = extractIPv4MappedIp(ip);
-  if (!mappedIpv4) return false;
-  return INTERNAL_HTTP_BLOCKED_CIDRS.some((cidr) => isIpInCidr(mappedIpv4, cidr));
-}
-
-function parseCidrPrefixLength(rawLength: string, maxLength: number): number | null {
-  if (!/^\d+$/.test(rawLength)) return null;
-  const prefixLength = Number(rawLength);
-  if (!Number.isInteger(prefixLength) || prefixLength < 0 || prefixLength > maxLength) return null;
-  return prefixLength;
-}
-
-export function isIpInCidr(ip: string, cidr: string): boolean {
-  const slashIdx = cidr.lastIndexOf("/");
-  if (slashIdx === -1) return false;
-  const prefix = cidr.slice(0, slashIdx);
-  const rawLength = cidr.slice(slashIdx + 1);
-
-  if (prefix.includes(":") && ip.includes(":")) {
-    const prefixLength = parseCidrPrefixLength(rawLength, 128);
-    if (prefixLength === null) return false;
-    return isIPv6InPrefix(ip, prefix, prefixLength);
-  }
-  if (!prefix.includes(":") && !ip.includes(":")) {
-    const prefixLength = parseCidrPrefixLength(rawLength, 32);
-    if (prefixLength === null) return false;
-    return isIPv4InPrefix(ip, prefix, prefixLength);
-  }
-  return false;
-}
-
-function expandIPv6(ip: string): number[] | null {
-  const halves = ip.split("::");
-  if (halves.length > 2) return null;
-  const left = halves[0] ? halves[0].split(":") : [];
-  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
-  const missing = 8 - left.length - right.length;
-  if (missing < 0) return null;
-  const groups = [...left, ...Array<string>(missing).fill("0"), ...right];
-  if (groups.length !== 8) return null;
-  const bytes: number[] = [];
-  for (const g of groups) {
-    const val = parseInt(g, 16);
-    if (Number.isNaN(val)) return null;
-    bytes.push((val >> 8) & 0xff, val & 0xff);
-  }
-  return bytes;
-}
-
-function isIPv6InPrefix(ip: string, prefix: string, length: number): boolean {
-  const ipBytes = expandIPv6(ip);
-  const prefixBytes = expandIPv6(prefix);
-  if (!ipBytes || !prefixBytes) return false;
-  const fullBytes = Math.floor(length / 8);
-  const remainingBits = length % 8;
-  for (let i = 0; i < fullBytes; i++) {
-    if (ipBytes[i] !== prefixBytes[i]) return false;
-  }
-  if (remainingBits > 0) {
-    const mask = 0xff & (0xff << (8 - remainingBits));
-    if ((ipBytes[fullBytes]! & mask) !== (prefixBytes[fullBytes]! & mask)) return false;
-  }
-  return true;
-}
-
-function isIPv4InPrefix(ip: string, prefix: string, length: number): boolean {
-  const parseIPv4 = (s: string) => {
-    const parts = s.split(".").map(Number);
-    if (parts.length !== 4 || parts.some((b) => Number.isNaN(b) || b < 0 || b > 255)) return null;
-    return parts;
+  return {
+    blockInternalRanges: true,
+    isIpAllowed: ({ ip, family }) => !blockList.check(ip, family === 6 ? "ipv6" : "ipv4"),
   };
-  const ipBytes = parseIPv4(ip);
-  const prefixBytes = parseIPv4(prefix);
-  if (!ipBytes || !prefixBytes) return false;
-  const fullBytes = Math.floor(length / 8);
-  const remainingBits = length % 8;
-  for (let i = 0; i < fullBytes; i++) {
-    if (ipBytes[i] !== prefixBytes[i]) return false;
-  }
-  if (remainingBits > 0) {
-    const mask = 0xff & (0xff << (8 - remainingBits));
-    if ((ipBytes[fullBytes]! & mask) !== (prefixBytes[fullBytes]! & mask)) return false;
-  }
-  return true;
+}
+
+/**
+ * Dispatcher for host-side fetches of URLs the agent (so any chat user) chose.
+ * Applies the VM's destination IP policy to the addresses actually connected to,
+ * so redirects and DNS records changing between check and use cannot get around it.
+ * Fails the fetch with a BlockedAddressError as `cause`.
+ */
+export function createGuardedDispatcher(blockedCidrs: string[] = []): Dispatcher {
+  const policy = destinationIpPolicy(blockedCidrs);
+
+  const resolveAllowed = async (
+    target: Pick<HttpIpAllowInfo, "hostname" | "port" | "protocol">,
+    options: LookupOptions = {},
+  ): Promise<LookupAddress[]> => {
+    const { createHttpHooks } = await import("@earendil-works/gondolin");
+    const { httpHooks } = createHttpHooks(policy);
+    const allowed: LookupAddress[] = [];
+    for (const entry of await lookup(target.hostname, { ...options, all: true })) {
+      if (await httpHooks.isIpAllowed!({ ...target, ip: entry.address, family: entry.family === 6 ? 6 : 4 })) {
+        allowed.push(entry);
+      }
+    }
+    if (allowed.length === 0) throw new BlockedAddressError(target.hostname);
+    return allowed;
+  };
+
+  return new Agent({
+    connect: (options, callback) => {
+      const protocol = options.protocol === "https:" ? "https" : "http";
+      const target = { hostname: options.hostname, protocol, port: Number(options.port) || (protocol === "https" ? 443 : 80) } as const;
+      const connect = buildConnector({
+        lookup: (_hostname, lookupOptions, done) => {
+          resolveAllowed(target, lookupOptions).then(
+            (allowed) => lookupOptions.all ? done(null, allowed) : done(null, allowed[0].address, allowed[0].family),
+            (error: NodeJS.ErrnoException) => done(error, ""),
+          );
+        },
+      });
+      if (!isIP(target.hostname)) {
+        connect(options, callback);
+        return;
+      }
+      // Sockets skip the lookup for IP literals.
+      resolveAllowed(target).then(
+        () => connect(options, callback),
+        (error: Error) => callback(error, null),
+      );
+    },
+  });
 }
 
 // ── HTTP hooks factory ─────────────────────────────────────────────────────
@@ -193,7 +161,7 @@ export async function createVmHttpHooks(opts: CreateVmHttpHooksOptions): Promise
   const { httpHooks, env = {} } = createHttpHooks({
     allowedHosts,
     secrets: opts.secrets,
-    blockInternalRanges: false,
+    ...destinationIpPolicy(opts.blockedCidrs),
     // Gondolin runs this before any policy, DNS or IP check, for plain HTTP and
     // WebSocket upgrades alike. The artifacts host often resolves to loopback
     // (m.or.cz -> 127.0.1.1), where anything else it serves to local clients only
@@ -209,14 +177,6 @@ export async function createVmHttpHooks(opts: CreateVmHttpHooksOptions): Promise
       }
       : undefined,
     isRequestAllowed: async (request) => await isRequestAllowed(request.url),
-    isIpAllowed: (info) => {
-      if (isInternalHttpBlockedIp(info.ip)) {
-        return false;
-      }
-
-      if (opts.blockedCidrs.length === 0) return true;
-      return !opts.blockedCidrs.some((cidr) => isIpInCidr(info.ip, cidr));
-    },
   });
 
   const fetchImpl = opts.fetchImpl ?? (globalThis.fetch as unknown as VmNetworkFetch);

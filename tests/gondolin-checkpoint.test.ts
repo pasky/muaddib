@@ -1019,29 +1019,13 @@ describe("gondolin — artifact hostname HTTP policy", () => {
 
     const httpHookOptions = await getLastCreateHttpHooksOptions<{
       blockInternalRanges: boolean;
-      isIpAllowed: (info: {
-        hostname: string;
-        ip: string;
-        family: 4 | 6;
-        port: number;
-        protocol: "http" | "https";
-      }) => Promise<boolean> | boolean;
+      allowedInternalHosts?: string[];
     }>();
 
-    expect(httpHookOptions.blockInternalRanges).toBe(false);
     // Its artifacts are served by onRequest before any IP check; a network route
     // to a loopback/private artifacts host would expose whatever else it serves.
-    for (const ip of ["127.0.1.1", "10.0.0.5"]) {
-      expect(
-        await Promise.resolve(httpHookOptions.isIpAllowed({
-          hostname: "artifacts.internal",
-          ip,
-          family: 4,
-          port: 443,
-          protocol: "https",
-        })),
-      ).toBe(false);
-    }
+    expect(httpHookOptions.blockInternalRanges).toBe(true);
+    expect(httpHookOptions.allowedInternalHosts).toBeUndefined();
   });
 });
 

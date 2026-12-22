@@ -25,7 +25,7 @@ import {
   getArcWorkspacePath,
 } from "../src/agent/gondolin/index.js";
 import { getArcCheckpointPath } from "../src/agent/gondolin/fs.js";
-import { createVmHttpHooks, isIpInCidr } from "../src/agent/gondolin/network.js";
+import { createVmHttpHooks } from "../src/agent/gondolin/network.js";
 import { resetGondolinVmCache } from "../src/agent/gondolin/vm.js";
 import {
   NETWORK_TRUST_TTL_MS,
@@ -560,50 +560,36 @@ describe("network boundary shared module", () => {
 
 // ── Gondolin network filtering helpers ────────────────────────────────────
 
-describe("isIpInCidr", () => {
-  it("matches IPv4 address in /24 range", () => {
-    expect(isIpInCidr("192.168.1.5", "192.168.1.0/24")).toBe(true);
+describe("createVmHttpHooks destination IP policy", () => {
+  async function allowed(ip: string, blockedCidrs: string[] = []): Promise<boolean | undefined> {
+    const { httpHooks } = await createVmHttpHooks({ arc: "sandbox-arc", blockedCidrs });
+    return await httpHooks.isIpAllowed?.({
+      hostname: "example.com", ip, family: ip.includes(":") ? 6 : 4, port: 80, protocol: "http",
+    });
+  }
+
+  it.each([
+    "127.0.1.1", "10.1.2.3", "172.20.0.1", "192.168.39.2", "100.64.74.79", "169.254.169.254", "0.0.0.0",
+    "::", "::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1", "::ffff:7f00:1",
+  ])("always blocks internal address %s", async (ip) => {
+    expect(await allowed(ip)).toBe(false);
   });
 
-  it("does not match IPv4 address outside /24 range", () => {
-    expect(isIpInCidr("192.168.2.5", "192.168.1.0/24")).toBe(false);
+  it("blocks configured blockedCidrs only, including their IPv4-mapped form", async () => {
+    const blockedCidrs = ["203.0.113.0/24", "2001:db8:1::/48"];
+    for (const ip of ["203.0.113.5", "::ffff:cb00:7105", "2001:db8:1:2::1"]) {
+      expect(await allowed(ip, blockedCidrs)).toBe(false);
+    }
+    for (const ip of ["203.0.114.5", "2001:db8:2::1"]) {
+      expect(await allowed(ip, blockedCidrs)).toBe(true);
+    }
   });
 
-  it("matches IPv4 exact host /32", () => {
-    expect(isIpInCidr("10.0.0.1", "10.0.0.1/32")).toBe(true);
-  });
-
-  it("matches IPv6 address in /64 range", () => {
-    expect(isIpInCidr("2001:db8:1:2::dead:beef", "2001:db8:1:2::/64")).toBe(true);
-  });
-
-  it("does not match IPv6 address outside /64 range", () => {
-    expect(isIpInCidr("2001:db8:1:3::dead:beef", "2001:db8:1:2::/64")).toBe(false);
-  });
-
-  it("matches IPv6 compressed :: notation in prefix", () => {
-    expect(isIpInCidr("::1", "::1/128")).toBe(true);
-  });
-
-  it("does not cross-match IPv4 CIDR against IPv6 address", () => {
-    expect(isIpInCidr("2001:db8::1", "192.168.0.0/16")).toBe(false);
-  });
-
-  it("rejects non-numeric CIDR prefix length", () => {
-    expect(isIpInCidr("192.168.1.5", "192.168.1.0/x")).toBe(false);
-  });
-
-  it("rejects negative CIDR prefix length", () => {
-    expect(isIpInCidr("192.168.1.5", "192.168.1.0/-1")).toBe(false);
-  });
-
-  it("rejects out-of-range IPv4 CIDR prefix length", () => {
-    expect(isIpInCidr("192.168.1.5", "192.168.1.0/33")).toBe(false);
-  });
-
-  it("rejects out-of-range IPv6 CIDR prefix length", () => {
-    expect(isIpInCidr("2001:db8:1:2::dead:beef", "2001:db8:1:2::/129")).toBe(false);
-  });
+  it.each(["192.168.1.0", "192.168.1.0/", "192.168.1.0/x", "192.168.1.0/33", "2001:db8::/129", "example.com/24"])(
+    "rejects invalid blockedCidrs entry %s", async (cidr) => {
+      await expect(allowed("8.8.8.8", [cidr])).rejects.toThrow(/Invalid agent\.tools\.gondolin\.blockedCidrs/);
+    },
+  );
 });
 
 // ── Gondolin session ref-counting ──────────────────────────────────────────

@@ -71,7 +71,8 @@
     "croner": "^11.0.0",
     "discord.js": "^14.28.1",
     "proper-lockfile": "4.1.2",
-    "typebox": "^1.4.6"
+    "typebox": "^1.4.6",
+    "undici": "6.29.1"
   },
   "overrides": {
     "ws": "^8.21.0"
