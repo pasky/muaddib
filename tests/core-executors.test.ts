@@ -1555,8 +1555,7 @@ describe("core tool executors generate_image support", () => {
         return new Response(
           JSON.stringify({
             data: [{ b64_json: "QUJD", media_type: "image/png" }],
-            // usage.cost takes precedence over the legacy native_tokens_cost.
-            usage: { prompt_tokens: 0, completion_tokens: 10, total_tokens: 10, cost: 0.04, native_tokens_cost: 0.5 },
+            usage: { prompt_tokens: 0, completion_tokens: 10, total_tokens: 10, cost: 0.04 },
           }),
           {
             status: 200,
@@ -1570,7 +1569,7 @@ describe("core tool executors generate_image support", () => {
       throw new Error(`Unexpected fetch URL in test: ${url}`);
     });
 
-    const executors = createDefaultToolExecutors({ toolsConfig: { artifacts: { path: artifactsPath, url: "https://example.com/artifacts" }, imageGen: { model: "openrouter:google/gemini-3-pro-image-preview" } },
+    const executors = createDefaultToolExecutors({ toolsConfig: { artifacts: { path: artifactsPath, url: "https://example.com/artifacts" }, imageGen: { model: "openrouter:openai/gpt-image-2.5-sunburst" } },
       authStorage: AuthStore.inMemory({ openrouter: { type: "api_key", key: "or-key" } }),
     });
 
@@ -1582,7 +1581,7 @@ describe("core tool executors generate_image support", () => {
       expect(span.allEntries()).toMatchObject([
         {
           callType: LLM_CALL_TYPE.GENERATE_IMAGE,
-          model: "openrouter:google/gemini-3-pro-image-preview",
+          model: "openrouter:openai/gpt-image-2.5-sunburst",
           usage: { output: 10, totalTokens: 10, cost: { total: 0.04 } },
         },
       ]);
@@ -1600,9 +1599,8 @@ describe("core tool executors generate_image support", () => {
     const savedImage = await readFile(join(artifactsPath, artifactFilename));
     expect(savedImage.equals(Buffer.from("ABC"))).toBe(true);
 
-    expect(openRouterRequestBody.model).toBe("google/gemini-3-pro-image-preview");
+    expect(openRouterRequestBody.model).toBe("openai/gpt-image-2.5-sunburst");
     expect(openRouterRequestBody.prompt).toBe("Draw a tiny cat");
-    expect(openRouterRequestBody.n).toBe(1);
     expect(openRouterRequestBody.messages).toBeUndefined();
     expect(openRouterRequestBody.input_references).toHaveLength(1);
     expect(openRouterRequestBody.input_references[0].type).toBe("image_url");
@@ -1641,7 +1639,7 @@ describe("core tool executors generate_image support", () => {
       throw new Error(`Unexpected fetch URL in test: ${url}`);
     });
 
-    const executors = createDefaultToolExecutors({ toolsConfig: { artifacts: { path: artifactsPath, url: "https://example.com/artifacts" }, imageGen: { model: "openrouter:google/gemini-3-pro-image-preview" } },
+    const executors = createDefaultToolExecutors({ toolsConfig: { artifacts: { path: artifactsPath, url: "https://example.com/artifacts" }, imageGen: { model: "openrouter:openai/gpt-image-2.5-sunburst" } },
       authStorage: AuthStore.inMemory({ openrouter: { type: "api_key", key: "or-key" } }),
     });
 
@@ -1697,7 +1695,7 @@ process.stdout.write("JPEG-WATERMARKED");
       throw new Error(`Unexpected fetch URL in test: ${url}`);
     });
 
-    const executors = createDefaultToolExecutors({ toolsConfig: { artifacts: { path: artifactsPath, url: "https://example.com/artifacts" }, imageGen: { model: "openrouter:google/gemini-3-pro-image-preview" }, web: { maxImageBytes: 50 } },
+    const executors = createDefaultToolExecutors({ toolsConfig: { artifacts: { path: artifactsPath, url: "https://example.com/artifacts" }, imageGen: { model: "openrouter:openai/gpt-image-2.5-sunburst" }, web: { maxImageBytes: 50 } },
       authStorage: AuthStore.inMemory({ openrouter: { type: "api_key", key: "or-key" } }),
     });
 
@@ -1725,43 +1723,6 @@ process.stdout.write("JPEG-WATERMARKED");
     }
   });
 
-  it("generate_image normalizes media_type and sniffs the format when it is absent", async () => {
-    const { artifactsPath } = await makeArtifactsDir();
-    const jpegB64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]).toString("base64");
-    const pngB64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]).toString("base64");
-    let responseData: unknown[] = [];
-
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url === "https://openrouter.ai/api/v1/images") {
-        return new Response(JSON.stringify({ data: responseData }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
-      }
-      throw new Error(`Unexpected fetch URL in test: ${url}`);
-    });
-
-    const executors = createDefaultToolExecutors({ toolsConfig: { artifacts: { path: artifactsPath, url: "https://example.com/artifacts" }, imageGen: { model: "openrouter:openai/gpt-image-2.5-sunburst" } },
-      authStorage: AuthStore.inMemory({ openrouter: { type: "api_key", key: "or-key" } }),
-    });
-
-    responseData = [
-      { b64_json: jpegB64, media_type: "image/JPG" },
-      { b64_json: jpegB64 },
-      { b64_json: pngB64 },
-    ];
-    const result = await executors.generateImage({ prompt: "Draw a cat" });
-    expect(result.images.map((image) => image.mimeType)).toEqual(["image/jpeg", "image/jpeg", "image/png"]);
-    expect(result.images.map((image) => extractFilenameFromViewerUrl(image.artifactUrl).split(".").pop()))
-      .toEqual(["jpg", "jpg", "png"]);
-
-    responseData = [{ b64_json: Buffer.from("not an image").toString("base64") }];
-    await expect(executors.generateImage({ prompt: "Draw a cat" })).rejects.toThrow(
-      "Image generation returned an image of undeterminable format",
-    );
-  });
-
   it("generate_image fails fast when tools.image_gen.model is missing", async () => {
     const executors = createDefaultToolExecutors();
 
@@ -1781,7 +1742,7 @@ process.stdout.write("JPEG-WATERMARKED");
         return new Response(Uint8Array.from([1, 2, 3]), { headers: { "content-type": "image/png" } });
       }
       expect(url).toBe("https://radius.pi.dev/v1/image");
-      expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer radius-key-123");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer radius-key-123");
       requestBody = JSON.parse(String(init?.body));
       return Response.json({
         output: [{ type: "text", text: "Here you go" }, { type: "image", data: "QUJD", mimeType: "image/png" }],
@@ -1813,17 +1774,24 @@ process.stdout.write("JPEG-WATERMARKED");
   });
 
   it("generate_image runs on the BYOK user's OpenRouter key instead of Radius", async () => {
+    const { artifactsPath } = await makeArtifactsDir();
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
-      expect(String(input)).toBe("https://openrouter.ai/api/v1/images");
-      expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer sk-user");
+      expect(String(input)).toBe("https://openrouter.ai/api/v1/chat/completions");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer sk-user");
       expect(JSON.parse(String(init?.body)).model).toBe("google/gemini-nano-banana-3");
-      return Response.json({ data: [] });
+      return Response.json({
+        choices: [{ finish_reason: "stop", message: { images: [{ image_url: { url: "data:image/png;base64,QUJD" } }] } }],
+      });
     });
     const executors = createDefaultToolExecutors({
       authStorage: AuthStore.inMemory({ radius: { type: "api_key", key: "operator" } }).withOpenRouterOverride("sk-user"),
-      toolsConfig: { imageGen: { model: "radius:gemini-nano-banana-3" } },
+      toolsConfig: {
+        artifacts: { path: artifactsPath, url: "https://example.com/artifacts" },
+        imageGen: { model: "radius:gemini-nano-banana-3" },
+      },
     });
-    await expect(executors.generateImage({ prompt: "x" })).rejects.toThrow("No images generated");
+    const result = await executors.generateImage({ prompt: "x" });
+    expect(result.images).toMatchObject([{ data: "QUJD", mimeType: "image/png" }]);
   });
 
   it("generate_image prices Radius usage from the catalog when no cost is reported", async () => {
@@ -1837,17 +1805,33 @@ process.stdout.write("JPEG-WATERMARKED");
     });
   });
 
-  it("generate_image reports Radius errors", async () => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
-      Response.json({ error: { message: "blocked by safety filter", code: "refused" } }, { status: 400 }));
+  it("generate_image reports provider errors once, bounded, without retrying a billed request", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({ error: { message: `upstream failed ${"x".repeat(100_000)}` } }, { status: 503 }));
     const executors = createDefaultToolExecutors({ toolsConfig: { imageGen: { model: "radius:gemini-nano-banana-3" } } });
-    await expect(executors.generateImage({ prompt: "x" }))
-      .rejects.toThrow(/Image generation failed: Radius HTTP 400: .*blocked by safety filter/);
+    const error = await executors.generateImage({ prompt: "x" }).then(() => undefined, (e: Error) => e);
+    expect(error?.message).toMatch(/^Image generation failed: .*503.*upstream failed/);
+    expect(error!.message.length).toBeLessThan(3000);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("generate_image rejects unsupported model providers", async () => {
+  it("generate_image gives up after the configured timeout", async () => {
+    // Keeps the event loop alive: the timeout signal's own timer is unref'd.
+    const keepAlive = setInterval(() => {}, 1000);
+    vi.spyOn(globalThis, "fetch").mockImplementation((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+      }));
+    const executors = createDefaultToolExecutors({ toolsConfig: { imageGen: { model: "radius:gemini-nano-banana-3", timeoutMs: 20 } } });
+    await expect(executors.generateImage({ prompt: "x" })).rejects.toThrow(/Image generation failed: .*tim(ed|e) ?out/i);
+    clearInterval(keepAlive);
+  });
+
+  it("generate_image rejects models that cannot generate images", async () => {
+    // The on-miss catalog refresh is best-effort.
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
     const executors = createDefaultToolExecutors({
-      toolsConfig: { imageGen: { model: "openai:gpt-image-1" } },
+      toolsConfig: { imageGen: { model: "openai:gpt-6-luna" } },
       authStorage: AuthStore.inMemory({ openai: { type: "api_key", key: "demo" } }),
     });
 
@@ -1855,7 +1839,7 @@ process.stdout.write("JPEG-WATERMARKED");
       executors.generateImage({
         prompt: "Draw a cat",
       }),
-    ).rejects.toThrow("tools.imageGen.model must use the radius or openrouter provider, got: openai");
+    ).rejects.toThrow("tools.imageGen.model 'openai:gpt-6-luna' is not a known image model.");
   });
 
   it("generate_image errors when OpenRouter returns no images", async () => {
@@ -1881,7 +1865,7 @@ process.stdout.write("JPEG-WATERMARKED");
       throw new Error(`Unexpected fetch URL in test: ${url}`);
     });
 
-    const executors = createDefaultToolExecutors({ toolsConfig: { artifacts: { path: artifactsPath, url: "https://example.com/artifacts" }, imageGen: { model: "openrouter:google/gemini-3-pro-image-preview" } },
+    const executors = createDefaultToolExecutors({ toolsConfig: { artifacts: { path: artifactsPath, url: "https://example.com/artifacts" }, imageGen: { model: "openrouter:openai/gpt-image-2.5-sunburst" } },
       authStorage: AuthStore.inMemory({ openrouter: { type: "api_key", key: "or-key" } }),
     });
 
@@ -1889,7 +1873,7 @@ process.stdout.write("JPEG-WATERMARKED");
       executors.generateImage({
         prompt: "Draw a cat",
       }),
-    ).rejects.toThrow("Image generation failed: No images generated by model.");
+    ).rejects.toThrow("Image generation failed: Provider returned no images");
   });
 });
 

@@ -304,7 +304,7 @@ export function e2eConfig(): Record<string, unknown> {
           prompt: "You are a knowledgeable oracle. Answer queries thoroughly.",
         },
         imageGen: {
-          model: "openrouter:some-image-model",
+          model: "openrouter:openai/gpt-image-2.6-sunburst",
         },
       },
     },

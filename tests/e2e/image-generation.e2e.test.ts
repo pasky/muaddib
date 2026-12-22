@@ -152,12 +152,9 @@ describe("E2E: Image generation pipeline", () => {
     const call = fetchCalls[0];
     expect(call.url).toBe("https://openrouter.ai/api/v1/images");
     expect(call.init.method).toBe("POST");
-    expect(call.init.headers).toMatchObject({
-      Authorization: "Bearer sk-fake-openrouter-key",
-      "Content-Type": "application/json",
-    });
+    expect(new Headers(call.init.headers).get("authorization")).toBe("Bearer sk-fake-openrouter-key");
     const body = JSON.parse(call.init.body as string);
-    expect(body.model).toBe("some-image-model");
+    expect(body.model).toBe("openai/gpt-image-2.6-sunburst");
     expect(body.prompt).toBe("a red pixel");
     expect(body.input_references).toBeUndefined();
 

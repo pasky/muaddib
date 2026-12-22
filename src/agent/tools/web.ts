@@ -29,7 +29,7 @@ const DEFAULT_IMAGE_LIMIT = 3_500_000;
 /** For error bodies (can be whole HTML pages) and Radius notes; only the start is useful to the model. */
 const ERROR_BODY_LIMIT = 2_000;
 
-export const RADIUS_API_BASE = "https://radius.pi.dev/v1";
+const RADIUS_API_BASE = "https://radius.pi.dev/v1";
 
 /** Radius web API retry config (on 429/502/503). Mutable for test override. */
 export const radiusRetryConfig = { delaysMs: [0, 10_000, 30_000] };
