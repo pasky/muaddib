@@ -1,4 +1,6 @@
 import { readFile, mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -626,6 +628,26 @@ describe("createVmHttpHooks network trust policy", () => {
       await Promise.resolve(httpHooks.isRequestAllowed?.(new Request("https://Example.com/allowed?token=1"))),
     ).toBe(true);
     expect(await isUrlTrustedInArc("sandbox-allow-arc", "https://example.com/allowed?x=2")).toBe(true);
+  });
+
+  // Gondolin's own check resolves the name separately and passes if any address is
+  // allowed, so a host with a public and a loopback record gets as far as this fetch.
+  it("refuses internal addresses in the host fetch itself", async () => {
+    let requests = 0;
+    const server = createServer((_request, response) => {
+      requests += 1;
+      response.end("internal");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const { fetch: vmFetch } = await createVmHttpHooks({ arc: "sandbox-arc", blockedCidrs: [] });
+      await expect(vmFetch(`http://localhost:${(server.address() as AddressInfo).port}/`))
+        .rejects.toMatchObject({ cause: { name: "BlockedAddressError" } });
+      expect(requests).toBe(0);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
 
   it("buffers streaming request bodies before host fetch", async () => {

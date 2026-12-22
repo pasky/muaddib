@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
 
 import { Type } from "typebox";
-import type { Dispatcher } from "undici";
+import { fetch as undiciFetch, type Dispatcher, type RequestInit as UndiciRequestInit } from "undici";
 
 import type { ToolContext, MuaddibTool } from "./types.js";
 import { resolveLocalArtifactFilePath } from "./url-utils.js";
@@ -43,18 +43,21 @@ const networkBoundary = new NetworkBoundaryService();
  * A BlockedAddressError is rethrown as is.
  */
 export async function diagnosticFetch(
-  input: RequestInfo | URL,
+  input: string,
   init?: RequestInit & { dispatcher?: Dispatcher },
 ): Promise<Response> {
   try {
-    return await fetch(input, init);
+    // Node's own fetch may reject our dispatcher, see createGuardedDispatcher.
+    return init?.dispatcher
+      ? await undiciFetch(input, init as UndiciRequestInit) as unknown as Response
+      : await fetch(input, init);
   } catch (err: unknown) {
     const cause = (err as { cause?: unknown }).cause;
     if (cause instanceof BlockedAddressError) throw cause;
     const causeMsg = cause instanceof Error ? cause.message : cause ? String(cause) : "";
     const baseMsg = err instanceof Error ? err.message : String(err);
     const detail = causeMsg && !baseMsg.includes(causeMsg) ? `${baseMsg}: ${causeMsg}` : baseMsg;
-    throw new Error(`${init?.method ?? "GET"} ${String(input)} failed: ${detail}`, { cause: err });
+    throw new Error(`${init?.method ?? "GET"} ${input} failed: ${detail}`, { cause: err });
   }
 }
 

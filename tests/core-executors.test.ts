@@ -19,6 +19,13 @@ import { currentCostSpan, recordUsage, withCostSpan } from "../src/cost/cost-spa
 import { LLM_CALL_TYPE } from "../src/cost/llm-call-type.js";
 import { PiAiModelAdapter } from "../src/models/pi-ai-model-adapter.js";
 import { resetWebRateLimiters, radiusRetryConfig } from "../src/agent/tools/web.js";
+
+// Guarded host-side fetches use undici's fetch; route it through the global one, which tests spy on.
+vi.mock("undici", async (importOriginal) => ({
+  ...await importOriginal<typeof import("undici")>(),
+  fetch: (...args: Parameters<typeof fetch>) => globalThis.fetch(...args),
+}));
+
 const tempDirs: string[] = [];
 const originalRadiusRetryDelays = [...radiusRetryConfig.delaysMs];
 const RADIUS_SEARCH_URL = "https://radius.pi.dev/v1/search";

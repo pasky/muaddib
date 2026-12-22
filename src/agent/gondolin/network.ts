@@ -14,7 +14,7 @@ import { BlockList, isIP, isIPv6 } from "node:net";
 import { promisify } from "node:util";
 
 import type { CreateHttpHooksOptions, HttpIpAllowInfo, VMOptions } from "@earendil-works/gondolin";
-import { Agent, buildConnector, type Dispatcher } from "undici";
+import { Agent, buildConnector, fetch as undiciFetch, type Dispatcher } from "undici";
 
 import type { Logger } from "../../app/logging.js";
 import { NetworkBoundaryService } from "../network-boundary-service.js";
@@ -56,7 +56,8 @@ function destinationIpPolicy(blockedCidrs: string[]): Pick<CreateHttpHooksOption
  * Dispatcher for host-side fetches of URLs the agent (so any chat user) chose.
  * Applies the VM's destination IP policy to the addresses actually connected to,
  * so redirects and DNS records changing between check and use cannot get around it.
- * Fails the fetch with a BlockedAddressError as `cause`.
+ * Fails the fetch with a BlockedAddressError as `cause`. Use it with undici's own fetch:
+ * Node's global one rejects dispatchers of another undici major.
  */
 export function createGuardedDispatcher(blockedCidrs: string[] = []): Dispatcher {
   const policy = destinationIpPolicy(blockedCidrs);
@@ -179,13 +180,15 @@ export async function createVmHttpHooks(opts: CreateVmHttpHooksOptions): Promise
     isRequestAllowed: async (request) => await isRequestAllowed(request.url),
   });
 
-  const fetchImpl = opts.fetchImpl ?? (globalThis.fetch as unknown as VmNetworkFetch);
+  const fetchImpl = opts.fetchImpl ?? (undiciFetch as VmNetworkFetch);
+  // Gondolin pins connections to the addresses it checked only in its own default fetch.
+  const dispatcher = createGuardedDispatcher(opts.blockedCidrs);
   const trustAwareFetch: VmNetworkFetch = async (input, init) => {
     const hostFetchInit = stripGuestHandledHeaders(await bufferStreamingRequestBody(init));
     const requestUrl = getFetchInputUrl(input);
     let response: Awaited<ReturnType<VmNetworkFetch>>;
     try {
-      response = await fetchImpl(input, hostFetchInit);
+      response = await fetchImpl(input, { ...hostFetchInit, dispatcher });
     } catch (err) {
       let safeUrl = requestUrl;
       try {
