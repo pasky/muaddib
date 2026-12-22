@@ -414,11 +414,11 @@ function parseModels(providerId: string, payload: unknown): readonly CatalogMode
     );
   }
 
-  // Entries that all failed validation mean the payload was not a catalog at
-  // all (an error body, a schema change): keep the previous entry rather than
-  // caching emptiness as a successful check. An explicitly empty catalog
-  // (`{ models: [] }`) is still a valid answer and passes through.
-  if (entries.length > 0 && models.length === 0) {
+  // Broken entries and not one usable chat model mean the payload was not a
+  // catalog at all (an error body, a schema change): keep the previous entry
+  // rather than caching the loss as a successful check. An empty catalog, or
+  // one with only model types we skip, is still a valid answer.
+  if (dropped.length > 0 && !models.some((model) => isModelType(model, "chat"))) {
     throw new Error(`Model catalog for provider '${providerId}' contained no usable model entries.`);
   }
 
@@ -442,7 +442,7 @@ function isCompleteModel(value: unknown): value is CatalogModel {
   }
   const model = value as Partial<Omit<Model<Api>, "type">> & { type?: string; output?: unknown };
   const isCompleteForType = model.type === "image"
-    ? Array.isArray(model.output)
+    ? Array.isArray(model.output) && (model.cost?.imageOutput === undefined || Number.isFinite(model.cost.imageOutput))
     : typeof model.reasoning === "boolean" &&
       isPositiveNumber(model.contextWindow) &&
       isPositiveNumber(model.maxTokens);

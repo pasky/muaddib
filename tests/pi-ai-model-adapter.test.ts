@@ -287,6 +287,29 @@ describe("RemoteModelCatalog", () => {
     warn.mockRestore();
   });
 
+  it("accepts a catalog of skipped types only, but keeps the old one when all chat entries are broken", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const image = {
+      id: "img", name: "Img", type: "image", api: "pi-image", baseUrl: "https://x", input: ["text"], output: ["image"],
+      cost: { input: 1, output: 2, imageOutput: 30, cacheRead: 0, cacheWrite: 0 },
+    };
+    const responses = [
+      [NEW_MODEL],
+      [{ id: NEW_MODEL.id }, image],
+      [{ id: "decider", type: "classifier" }],
+      [NEW_MODEL, { ...image, cost: { ...image.cost, imageOutput: "NaN" } }],
+    ];
+    const remote = catalog(async () => catalogResponse(responses.shift()!));
+    const refresh = async () => (await remote.refresh(["anthropic"], { cachePath, maxAgeMs: 0 })).errors.size;
+    const ids = () => remote.getModels("anthropic").map((model) => model.id);
+
+    expect([await refresh(), ids()]).toEqual([0, [NEW_MODEL.id]]);
+    expect([await refresh(), ids()]).toEqual([1, [NEW_MODEL.id]]);
+    expect([await refresh(), ids()]).toEqual([0, []]);
+    expect([await refresh(), ids()]).toEqual([0, [NEW_MODEL.id]]);
+    warn.mockRestore();
+  });
+
   it("overrides stale static entries by model id", async () => {
     const models = builtinModels();
     const staticModel = models.getModel("anthropic", "claude-opus-4-5");
