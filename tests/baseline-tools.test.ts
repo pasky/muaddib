@@ -1,6 +1,7 @@
 import { readFile, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { lookup } from "node:dns/promises";
+import net, { type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -38,6 +39,11 @@ import {
 } from "../src/agent/network-boundary.js";
 import { NetworkBoundaryService } from "../src/agent/network-boundary-service.js";
 import { buildArc } from "../src/rooms/message.js";
+
+vi.mock("node:dns/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:dns/promises")>();
+  return { ...actual, lookup: vi.fn(actual.lookup) };
+});
 
 const tempDirs: string[] = [];
 const originalMuaddibHome = process.env.MUADDIB_HOME;
@@ -648,6 +654,32 @@ describe("createVmHttpHooks network trust policy", () => {
       server.closeAllConnections();
       server.close();
     }
+  });
+
+  it("connects only to the allowed addresses of a host that also has internal ones", async () => {
+    const allowed = { address: "192.0.2.1", family: 4 };
+    const internal = { address: "127.0.0.1", family: 4 };
+    const offered: unknown[] = [];
+    // Records what the socket would connect to, then gives up.
+    vi.spyOn(net, "connect").mockImplementation(((options: net.TcpNetConnectOpts) => {
+      const socket = new net.Socket();
+      options.lookup!("mixed.test", { all: true }, (_error, addresses) => {
+        options.lookup!("mixed.test", {}, (_singleError, address) => {
+          offered.push(addresses, address);
+          socket.destroy(new Error("not connecting"));
+        });
+      });
+      return socket;
+    }) as typeof net.connect);
+
+    const { fetch: vmFetch } = await createVmHttpHooks({ arc: "sandbox-arc", blockedCidrs: [] });
+    for (const answer of [[allowed, internal], [internal, allowed]]) {
+      vi.mocked(lookup).mockResolvedValue(answer as never);
+      offered.length = 0;
+      await expect(vmFetch("http://mixed.test/")).rejects.toMatchObject({ cause: { message: "not connecting" } });
+      expect(offered).toEqual([[allowed], allowed.address]);
+    }
+    vi.mocked(lookup).mockReset();
   });
 
   it("buffers streaming request bodies before host fetch", async () => {

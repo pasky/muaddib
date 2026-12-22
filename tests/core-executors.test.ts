@@ -1172,6 +1172,13 @@ describe("core tool executors visit_webpage network error diagnostics", () => {
 describe("host-side fetches of internal addresses", () => {
   const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
+  // The dispatcher needs undici's own fetch: Node's rejects one from another undici major.
+  let undiciFetch: typeof fetch;
+  beforeEach(async () => {
+    undiciFetch = (await vi.importActual<{ fetch: typeof fetch }>("undici")).fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation(undiciFetch);
+  });
+
   /** An internal service; `requests` must stay empty. */
   async function withInternalServer(run: (port: number, requests: string[]) => Promise<void>): Promise<void> {
     const requests: string[] = [];
@@ -1192,21 +1199,19 @@ describe("host-side fetches of internal addresses", () => {
     await withInternalServer(async (port, requests) => {
       const url = `http://${host}:${port}/cam.png`;
       await trustUrl(url);
-      const fetchSpy = vi.spyOn(globalThis, "fetch");
       await expect(createDefaultToolExecutors().visitWebpage(url)).rejects.toThrow(/internal or blocked address/);
       expect(requests).toEqual([]);
-      expect(fetchSpy.mock.calls.map(([input]) => String(input))).toEqual([url]);
+      expect(vi.mocked(globalThis.fetch).mock.calls.map(([input]) => String(input))).toEqual([url]);
     });
   });
 
   it("visit_webpage refuses a redirect to an internal address", async () => {
     await withInternalServer(async (port, requests) => {
       await trustUrl("https://example.com/cam.png");
-      const realFetch = globalThis.fetch;
-      vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) =>
+      vi.mocked(globalThis.fetch).mockImplementation(async (input, init) =>
         String(input) === "https://example.com/cam.png"
           ? new Response(null, { status: 302, headers: { location: `http://127.0.0.1:${port}/cam.png` } })
-          : await realFetch(input, init));
+          : await undiciFetch(input, init));
       await expect(createDefaultToolExecutors().visitWebpage("https://example.com/cam.png"))
         .rejects.toThrow(/internal or blocked address/);
       expect(requests).toEqual([]);
