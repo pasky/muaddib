@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { isModelType } from "@earendil-works/pi-ai";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -246,7 +247,7 @@ describe("RemoteModelCatalog", () => {
     expect(result.fetched).toEqual(["anthropic"]);
     expect(result.aborted).toBe(false);
     expect(fetchImpl).toHaveBeenCalledWith(
-      new URL("https://pi.dev/api/models/providers/anthropic"),
+      new URL("https://pi.dev/api/models/providers/anthropic?types=chat%2Cimage"),
       expect.anything(),
     );
     const resolved = models.getModel("anthropic", NEW_MODEL.id);
@@ -256,6 +257,34 @@ describe("RemoteModelCatalog", () => {
     expect(models.getModelOfType("chat", "anthropic", NEW_MODEL.id)).toBeDefined();
     // Static entries stay resolvable alongside the overlay.
     expect(models.getModel("anthropic", "claude-opus-4-5")).toBeDefined();
+  });
+
+  it("serves new image models without listing them as chat models, also from the cache", async () => {
+    const image = {
+      id: "muaddib-test-image-9", name: "Test Image 9", type: "image", api: "pi-image", provider: "radius",
+      baseUrl: "https://radius.pi.dev/v1", input: ["text", "image"], output: ["image"],
+      cost: { input: 1, output: 2, imageOutput: 30, cacheRead: 0, cacheWrite: 0 },
+    };
+    // Same id as both types (as OpenRouter lists Gemini image models): neither may replace the other.
+    const chat = { ...NEW_MODEL, id: image.id, provider: "radius" };
+    const noPrice = { ...image, id: "muaddib-test-image-unpriced", cost: { imageOutput: 30 } };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await catalog(async () => catalogResponse([image, chat, noPrice, { id: "decider", type: "classifier" }])).refresh(["radius"], { cachePath });
+
+    expect(warn).toHaveBeenCalledOnce();
+    expect(warn.mock.calls[0][0]).toContain("ignoring 1 incomplete entries (muaddib-test-image-unpriced)");
+
+    const models = builtinModels();
+    const restored = catalog(() => { throw new Error("network must not be used"); });
+    restored.attach(models);
+    await restored.refresh(["radius"], { cachePath, allowNetwork: false });
+
+    expect(models.getModelOfType("image", "radius", image.id)?.cost).toEqual(image.cost);
+    expect(models.getModelOfType("image", "radius", noPrice.id)).toBeUndefined();
+    expect(models.getModel("radius", image.id)?.api).toBe("anthropic-messages");
+    expect(models.getModels("radius").every((model) => isModelType(model, "chat"))).toBe(true);
+    expect(models.getModelOfType("image", "radius", "gemini-nano-banana-3")).toBeDefined();
+    warn.mockRestore();
   });
 
   it("overrides stale static entries by model id", async () => {

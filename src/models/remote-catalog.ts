@@ -21,14 +21,29 @@ import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
-import { isModelType, type AnyModel, type Api, type Model, type MutableModels, type Provider } from "@earendil-works/pi-ai";
+import {
+  getModelType,
+  isModelType,
+  type AnyModel,
+  type Api,
+  type ImageApi,
+  type ImageModel,
+  type Model,
+  type MutableModels,
+  type Provider,
+} from "@earendil-works/pi-ai";
 import { getBuiltinModelDataGeneratedAt } from "@earendil-works/pi-ai/providers/all";
 
 export const PI_DEV_CATALOG_BASE_URL = "https://pi.dev";
 export const REMOTE_CATALOG_REFRESH_INTERVAL_MS = 4 * 60 * 60 * 1000;
 
+/** Model types muaddib uses; without `?types=` pi.dev lists chat models only. */
+const CATALOG_MODEL_TYPES = ["chat", "image"];
+
+type CatalogModel = Model<Api> | ImageModel<ImageApi>;
+
 interface CatalogEntry {
-  models: readonly Model<Api>[];
+  models: readonly CatalogModel[];
   /** Unix ms of the last completed remote check (including empty results). */
   checkedAt: number;
   /** Unix ms from the catalog response's `Last-Modified` header, 0 when absent. */
@@ -85,7 +100,8 @@ export class RemoteModelCatalog {
     this.builtinGeneratedAt = options.builtinGeneratedAt ?? getBuiltinModelDataGeneratedAt();
   }
 
-  getModels(providerId: string): readonly Model<Api>[] {
+  /** Overlay models of every type. */
+  getModels(providerId: string): readonly CatalogModel[] {
     const entry = this.entries.get(providerId);
     if (!entry) {
       return [];
@@ -164,7 +180,7 @@ export class RemoteModelCatalog {
         continue;
       }
       const entry = value as Partial<CatalogEntry>;
-      let models: readonly Model<Api>[];
+      let models: readonly CatalogModel[];
       try {
         models = parseModels(providerId, entry.models);
       } catch (error) {
@@ -281,6 +297,7 @@ export class RemoteModelCatalog {
 
   private async fetchProvider(providerId: string, signal: AbortSignal | undefined): Promise<CatalogEntry> {
     const url = new URL(`/api/models/providers/${encodeURIComponent(providerId)}`, this.baseUrl);
+    url.searchParams.set("types", CATALOG_MODEL_TYPES.join(","));
     // Resolved per call so a test-time `fetch` stub is honored.
     const doFetch = this.fetchImpl ?? globalThis.fetch;
     const response = await doFetch(url, { headers: { accept: "application/json" }, signal });
@@ -332,7 +349,8 @@ export class RemoteModelCatalog {
   private overlayProvider(provider: Provider): Provider {
     return {
       ...provider,
-      getModels: () => mergeModels(provider.getModels(), this.getModels(provider.id)),
+      getModels: () =>
+        mergeModels(provider.getModels(), this.getModels(provider.id).filter((model) => isModelType(model, "chat"))),
       // Typed lookups (getModelOfType, getAllModels) read this one instead.
       getAllModels: () =>
         mergeModels(provider.getAllModels?.() ?? provider.getModels(), this.getModels(provider.id)),
@@ -340,14 +358,14 @@ export class RemoteModelCatalog {
   }
 }
 
-/** Overlay entries are chat models; they replace only same-id chat entries. */
-function mergeModels<T extends AnyModel>(base: readonly T[], overlay: readonly Model<Api>[]): readonly (T | Model<Api>)[] {
+/** Overlay entries replace only entries of the same id and type: some ids exist as both chat and image models. */
+function mergeModels<T extends AnyModel, O extends AnyModel>(base: readonly T[], overlay: readonly O[]): readonly (T | O)[] {
   if (overlay.length === 0) {
     return base;
   }
-  const merged: (T | Model<Api>)[] = [...base];
+  const merged: (T | O)[] = [...base];
   for (const model of overlay) {
-    const index = merged.findIndex((entry) => entry.id === model.id && isModelType(entry, "chat"));
+    const index = merged.findIndex((entry) => entry.id === model.id && getModelType(entry) === getModelType(model));
     if (index >= 0) {
       merged[index] = model;
     } else {
@@ -363,7 +381,7 @@ function mergeModels<T extends AnyModel>(base: readonly T[], overlay: readonly M
  * Throws on an unrecognizable payload so the caller keeps the previous entry
  * instead of persisting an empty catalog.
  */
-function parseModels(providerId: string, payload: unknown): readonly Model<Api>[] {
+function parseModels(providerId: string, payload: unknown): readonly CatalogModel[] {
   const entries = Array.isArray(payload)
     ? payload
     : payload !== null && typeof payload === "object"
@@ -376,9 +394,12 @@ function parseModels(providerId: string, payload: unknown): readonly Model<Api>[
     throw new Error(`Model catalog for provider '${providerId}' has an unexpected shape.`);
   }
 
-  const models: Model<Api>[] = [];
+  const models: CatalogModel[] = [];
   const dropped: string[] = [];
   for (const entry of entries) {
+    if (isUnusedModelType(entry)) {
+      continue;
+    }
     if (!isCompleteModel(entry)) {
       // A partial entry would replace a complete static model with one missing
       // its api/cost, so drop it and keep whatever pi-ai baked in.
@@ -404,27 +425,36 @@ function parseModels(providerId: string, payload: unknown): readonly Model<Api>[
   return models;
 }
 
+/** pi.dev answers `?types=` with every type, including ones muaddib has no use for. */
+function isUnusedModelType(entry: unknown): boolean {
+  const type = (entry as { type?: unknown } | null)?.type;
+  return typeof type === "string" && !CATALOG_MODEL_TYPES.includes(type);
+}
+
 /**
  * Every field pi needs at request and accounting time. All four cost rates are
  * mandatory: `calculateCost()` multiplies them unguarded, so a missing rate
  * yields a NaN total, and NaN silently defeats every budget comparison.
  */
-function isCompleteModel(value: unknown): value is Model<Api> {
+function isCompleteModel(value: unknown): value is CatalogModel {
   if (value === null || typeof value !== "object") {
     return false;
   }
-  const model = value as Partial<Model<Api>>;
+  const model = value as Partial<Omit<Model<Api>, "type">> & { type?: string; output?: unknown };
+  const isCompleteForType = model.type === "image"
+    ? Array.isArray(model.output)
+    : typeof model.reasoning === "boolean" &&
+      isPositiveNumber(model.contextWindow) &&
+      isPositiveNumber(model.maxTokens);
   return (
+    isCompleteForType &&
     isNonEmptyString(model.id) &&
     isNonEmptyString(model.name) &&
     isNonEmptyString(model.api) &&
     // Empty is legitimate: Azure deployments take their base URL from config.
     typeof model.baseUrl === "string" &&
-    typeof model.reasoning === "boolean" &&
     Array.isArray(model.input) &&
     model.input.every((modality) => modality === "text" || modality === "image") &&
-    isPositiveNumber(model.contextWindow) &&
-    isPositiveNumber(model.maxTokens) &&
     model.cost !== null &&
     typeof model.cost === "object" &&
     Number.isFinite(model.cost.input) &&
