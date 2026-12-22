@@ -121,52 +121,53 @@ async function writeMinimalOracleRecord(arc: string, rootSlug: string, oracleId:
 }
 
 describe("findSessionFileById", () => {
-  it("returns null when the arcs directory doesn't exist", () => {
-    expect(findSessionFileById("abc12345")).toBeNull();
+  it("returns null when the arc has no session records", () => {
+    expect(findSessionFileById("abc12345", "libera##test")).toBeNull();
   });
 
   it("returns null when no matching session slug is stored", async () => {
-    await writeMinimalRecord("alpha", "deadbeef");
-    expect(findSessionFileById("missing1")).toBeNull();
+    await writeMinimalRecord("libera##test", "deadbeef");
+    expect(findSessionFileById("missing1", "libera##test")).toBeNull();
   });
 
-  it("finds a session by its short slug across arcs", async () => {
+  it("finds a session by its short slug", async () => {
     const expected = await writeMinimalRecord("libera##test", "abc12345");
-    expect(findSessionFileById("abc12345")).toBe(expected);
+    expect(findSessionFileById("abc12345", "libera##test")).toBe(expected);
   });
 
   it("accepts the slug with or without the `session-` prefix", async () => {
     const expected = await writeMinimalRecord("libera##test", "abc12345");
-    expect(findSessionFileById("session-abc12345")).toBe(expected);
+    expect(findSessionFileById("session-abc12345", "libera##test")).toBe(expected);
   });
 
   it("finds a nested oracle transcript by parent-qualified id", async () => {
     const expected = await writeMinimalOracleRecord("libera##test", "abc12345", "oracle-deadbeef");
-    expect(findSessionFileById("session-abc12345/oracle-deadbeef")).toBe(expected);
-    expect(findSessionFileById("session-abc12345/oracle-deadbeef.session-record.jsonl")).toBeNull();
-    expect(findSessionFileById("oracle-deadbeef")).toBeNull();
+    expect(findSessionFileById("session-abc12345/oracle-deadbeef", "libera##test")).toBe(expected);
+    expect(findSessionFileById("session-abc12345/oracle-deadbeef.session-record.jsonl", "libera##test")).toBeNull();
+    expect(findSessionFileById("oracle-deadbeef", "libera##test")).toBeNull();
   });
 
   it("accepts a full VM oracle id path", async () => {
     const expected = await writeMinimalOracleRecord("libera##test", "abc12345", "oracle-cafebabe");
-    expect(findSessionFileById("/workspace/.sessions/session-abc12345/oracle-cafebabe")).toBe(expected);
+    expect(findSessionFileById("/workspace/.sessions/session-abc12345/oracle-cafebabe", "libera##test")).toBe(expected);
   });
 
   it("accepts a full VM session dir path with trailing slash", async () => {
     const expected = await writeMinimalRecord("libera##test", "abc12345");
-    expect(findSessionFileById("/workspace/.sessions/session-abc12345/")).toBe(expected);
+    expect(findSessionFileById("/workspace/.sessions/session-abc12345/", "libera##test")).toBe(expected);
     // The VM sessions path only counts as a prefix, not mid-string.
-    expect(findSessionFileById("foo/workspace/.sessions/session-abc12345")).toBeNull();
+    expect(findSessionFileById("foo/workspace/.sessions/session-abc12345", "libera##test")).toBeNull();
   });
 
-  it("prefers the supplied arc when the slug exists in multiple arcs", async () => {
-    await writeMinimalRecord("other", "d0000001");
-    const preferred = await writeMinimalRecord("preferred", "d0000001");
-    expect(findSessionFileById("d0000001", "preferred")).toBe(preferred);
+  it("does not find sessions of other arcs, e.g. someone's DM", async () => {
+    await writeMinimalRecord("libera#somebody", "d0000001");
+    await writeMinimalOracleRecord("libera#somebody", "d0000001", "oracle-deadbeef");
+    expect(findSessionFileById("d0000001", "libera##test")).toBeNull();
+    expect(findSessionFileById("session-d0000001/oracle-deadbeef", "libera##test")).toBeNull();
   });
 
   it("trims whitespace and rejects empty ids", () => {
-    expect(findSessionFileById("   ")).toBeNull();
+    expect(findSessionFileById("   ", "libera##test")).toBeNull();
   });
 });
 

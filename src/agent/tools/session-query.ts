@@ -10,7 +10,7 @@
  * lets the provider's prompt cache hit on the existing message prefix.
  */
 
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 import {
@@ -19,7 +19,6 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
-import { getMuaddibHome } from "../../config/paths.js";
 import { getArcSessionRecordsDir } from "../gondolin/fs.js";
 import { withCostSpan } from "../../cost/cost-span.js";
 import { LLM_CALL_TYPE } from "../../cost/llm-call-type.js";
@@ -80,27 +79,15 @@ const QUESTION_ENVELOPE = (question: string): string =>
  * `$MUADDIB_HOME/arcs/<arc>/session-records/session-<slug>/.session-record.jsonl`.
  * Nested oracle transcripts share the root command's record dir and live at
  * `$MUADDIB_HOME/arcs/<arc>/session-records/session-<root>/oracle-<slug>.session-record.jsonl`.
- * Searches the requesting arc first, then all other arcs.
+ * Only the requesting arc is searched: ids are short and get cited in artifacts, so
+ * knowing one must not open another channel's or somebody's private conversation.
  */
-export function findSessionFileById(sessionId: string, preferredArc?: string): string | null {
+export function findSessionFileById(sessionId: string, arc: string): string | null {
   const relativePath = sessionRecordRelativePath(sessionId);
   if (!relativePath) return null;
 
-  const arcsRoot = join(getMuaddibHome(), "arcs");
-  if (!existsSync(arcsRoot)) return null;
-
-  const arcNames = readdirSync(arcsRoot, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name);
-  const orderedArcs = preferredArc && arcNames.includes(preferredArc)
-    ? [preferredArc, ...arcNames.filter((name) => name !== preferredArc)]
-    : arcNames;
-
-  for (const arcName of orderedArcs) {
-    const candidate = join(getArcSessionRecordsDir(arcName), relativePath);
-    if (existsSync(candidate)) return candidate;
-  }
-  return null;
+  const path = join(getArcSessionRecordsDir(arc), relativePath);
+  return existsSync(path) ? path : null;
 }
 
 function sessionRecordRelativePath(sessionId: string): string | null {
@@ -208,7 +195,7 @@ export function createSessionQueryTool(options: ToolContext): MuaddibTool<typeof
     persistType: "summary",
     label: "Session Query",
     description:
-      "Query a previous muaddib session by its id — either the 8-char `<id>` in `/workspace/.sessions/session-<id>/` or a parent-qualified nested oracle id like `session-<id>/oracle-<id>`. Ask a specific question and get a concise answer. The query resumes the original session with its original model, so the conversation prefix stays in the provider's prompt cache.",
+      "Query a previous muaddib session of this channel or private conversation by its id — either the 8-char `<id>` in `/workspace/.sessions/session-<id>/` or a parent-qualified nested oracle id like `session-<id>/oracle-<id>`. Ask a specific question and get a concise answer. The query resumes the original session with its original model, so the conversation prefix stays in the provider's prompt cache.",
     parameters: SESSION_QUERY_PARAMETERS,
     execute: async (_toolCallId: string, params: SessionQueryInput) => {
       const sessionId = params.sessionId.trim();
@@ -229,7 +216,7 @@ export function createSessionQueryTool(options: ToolContext): MuaddibTool<typeof
       const sessionPath = findSessionFileById(sessionId, options.arc);
       if (!sessionPath) {
         return {
-          content: [{ type: "text", text: `Error: no session found with id '${sessionId}'.` }],
+          content: [{ type: "text", text: `Error: no session found with id '${sessionId}' in this conversation.` }],
           details: { error: true, sessionId },
         };
       }
