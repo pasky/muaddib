@@ -75,7 +75,7 @@
     "undici": "6.29.2"
   },
   "overrides": {
-    "ws": "^8.21.0"
+    "ws": "^8.22.3"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
